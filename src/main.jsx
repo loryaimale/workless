@@ -1,0 +1,122 @@
+import { useEffect, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import './style.css';
+
+async function api(path, body) {
+  const r = await fetch('/api' + path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : undefined);
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || 'Connessione non riuscita');
+  return d;
+}
+const euro = (c) => (c / 100).toLocaleString('it-IT', { style: 'currency', currency: 'EUR' });
+const dati = (e) => Object.fromEntries(new FormData(e.currentTarget));
+
+function Form({ onSend, children, button }) {
+  const [errore, setErrore] = useState('');
+  const [attesa, setAttesa] = useState(false);
+  const invia = async (e) => {
+    e.preventDefault();
+    const form = e.currentTarget, d = dati(e);
+    setAttesa(true); setErrore('');
+    try { await onSend(d); form.reset(); } catch (x) { setErrore(x.message); }
+    setAttesa(false);
+  };
+  return (<form onSubmit={invia} className="space-y-3">{children}{errore && <p role="alert" className="text-sm text-red-700">{errore}</p>}<button className="btn w-full" disabled={attesa}>{attesa ? 'Attendi…' : button}</button></form>);
+}
+
+function Accesso({ onOk }) {
+  const [nuovo, setNuovo] = useState(false);
+  return (
+    <main className="mx-auto max-w-sm px-4 py-16 space-y-5">
+      <h1 className="text-center text-4xl font-bold text-amber-500">WorkLess</h1>
+      <div className="card space-y-4">
+        <Form button={nuovo ? 'Crea account' : 'Accedi'} onSend={async (d) => onOk(await api(nuovo ? '/registrati' : '/accedi', d))}>
+          {nuovo && <input name="nome" placeholder="Nome" autoComplete="name" required />}
+          <input name="email" type="email" placeholder="Email" autoComplete="email" required />
+          <input name="password" type="password" placeholder={nuovo ? 'Password (almeno 10 caratteri)' : 'Password'} autoComplete={nuovo ? 'new-password' : 'current-password'} required />
+        </Form>
+        <button className="w-full text-sm text-orange-700 cursor-pointer" onClick={() => setNuovo(!nuovo)}>{nuovo ? 'Ho già un account' : 'Crea un nuovo account'}</button>
+      </div>
+    </main>
+  );
+}
+
+function Barra({ speso, budget }) {
+  const p = budget ? speso / budget : 0;
+  return (<div className="mt-3 h-2 overflow-hidden rounded-full bg-stone-100"><div className={`h-full ${p >= 0.95 ? 'bg-orange-600' : p >= 0.7 ? 'bg-amber-500' : 'bg-emerald-600'}`} style={{ width: `${Math.min(100, p * 100)}%` }} /></div>);
+}
+
+function Dettaglio({ c, onBack, onChange }) {
+  const [spese, setSpese] = useState([]);
+  const carica = () => api(`/cantieri/${c.id}/spese`).then(setSpese).catch(() => {});
+  useEffect(() => { carica(); }, [c.id]);
+  return (
+    <div className="space-y-4">
+      <button onClick={onBack} className="text-orange-700 cursor-pointer">← Tutti i cantieri</button>
+      <div className="card">
+        <h2 className="text-xl font-semibold">{c.nome}</h2>
+        <p className="text-sm text-stone-500">{c.indirizzo}</p>
+        {c.lat != null && <a className="text-sm text-orange-700 underline" href={`https://www.google.com/maps?q=${c.lat},${c.lng}`} target="_blank" rel="noreferrer">Apri sulla mappa</a>}
+        <p className="mt-2 text-2xl font-bold">{euro(c.speso)} <span className="text-sm font-normal text-stone-500">su {euro(c.budget)}</span></p>
+        <Barra {...c} />
+      </div>
+      <div className="grid gap-4 md:grid-cols-2 md:items-start">
+        <div className="card">
+          <h3 className="mb-3 font-semibold">Aggiungi spesa</h3>
+          <Form button="Salva spesa" onSend={async (d) => { await api(`/cantieri/${c.id}/spese`, d); await carica(); await onChange(); }}>
+            <select name="categoria">{['Materiali', 'Manodopera', 'Trasporto', 'Varie'].map((x) => <option key={x}>{x}</option>)}</select>
+            <input name="importo" inputMode="decimal" placeholder="Importo in €" required />
+            <input name="descrizione" placeholder="Descrizione (facoltativa)" maxLength={200} />
+          </Form>
+        </div>
+        <ul className="space-y-2">
+          {!spese.length && <li className="text-stone-500">Nessuna spesa registrata.</li>}
+          {spese.map((s) => (<li key={s.id} className="card flex justify-between gap-3"><div><p className="font-medium">{s.categoria}</p><p className="text-sm text-stone-500">{s.descrizione} · {new Date(s.data).toLocaleDateString('it-IT')}</p></div><p className="font-semibold">{euro(s.importo)}</p></li>))}
+        </ul>
+      </div>
+    </div>
+  );
+}
+
+function Cantieri({ nome, onExit }) {
+  const [lista, setLista] = useState([]);
+  const [id, setId] = useState(null);
+  const [nuovo, setNuovo] = useState(false);
+  const [pos, setPos] = useState(null);
+  const carica = () => api('/cantieri').then(setLista).catch(() => {});
+  useEffect(() => { carica(); }, []);
+  const scelto = lista.find((c) => c.id === id);
+  const posizione = () => navigator.geolocation.getCurrentPosition((p) => setPos({ lat: p.coords.latitude, lng: p.coords.longitude }), () => alert('Posizione non disponibile: controlla i permessi del browser.'));
+  return (
+    <div className="mx-auto max-w-4xl px-4 py-5 space-y-4">
+      <header className="flex items-center justify-between"><div><p className="text-sm text-stone-500">Ciao {nome}</p><h1 className="text-2xl font-bold text-amber-500">WorkLess</h1></div><button onClick={onExit} className="text-orange-700 cursor-pointer">Esci</button></header>
+      {scelto ? <Dettaglio c={scelto} onBack={() => setId(null)} onChange={carica} /> : (
+        <>
+          <div className="rounded-2xl bg-amber-500 p-5 text-amber-950"><p className="text-sm">Spesa totale</p><p className="text-3xl font-bold">{euro(lista.reduce((t, c) => t + c.speso, 0))}</p></div>
+          <ul className="grid gap-3 md:grid-cols-2">
+            {lista.map((c) => (<li key={c.id}><button onClick={() => setId(c.id)} className="card w-full text-left cursor-pointer hover:border-amber-400"><div className="flex justify-between gap-3"><span className="font-semibold">{c.nome}</span><span>{euro(c.speso)}</span></div><p className="text-sm text-stone-500">{c.indirizzo || 'Indirizzo non indicato'}</p><Barra {...c} /></button></li>))}
+          </ul>
+          {!lista.length && <p className="text-stone-500">Nessun cantiere: creane uno.</p>}
+          {!nuovo ? <button className="btn w-full" onClick={() => setNuovo(true)}>Nuovo cantiere</button> : (
+            <div className="card">
+              <Form button="Salva cantiere" onSend={async (d) => { await api('/cantieri', { ...d, ...pos }); setNuovo(false); setPos(null); await carica(); }}>
+                <input name="nome" placeholder="Nome cantiere" required />
+                <input name="indirizzo" placeholder="Indirizzo" />
+                <input name="budget" inputMode="decimal" placeholder="Budget in €" />
+                <button type="button" onClick={posizione} className="w-full rounded-xl bg-amber-100 py-3 cursor-pointer">{pos ? 'Posizione acquisita ✓' : 'Usa la mia posizione'}</button>
+              </Form>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function App() {
+  const [io, setIo] = useState();
+  useEffect(() => { api('/io').then(setIo).catch(() => setIo(null)); }, []);
+  if (io === undefined) return null;
+  return io ? <Cantieri nome={io.nome} onExit={async () => { await api('/esci', {}); setIo(null); }} /> : <Accesso onOk={setIo} />;
+}
+createRoot(document.getElementById('root')).render(<App />);

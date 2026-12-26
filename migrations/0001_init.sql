@@ -1,0 +1,6 @@
+CREATE TABLE utenti (id TEXT PRIMARY KEY, nome TEXT NOT NULL, email TEXT NOT NULL UNIQUE, hash TEXT NOT NULL, sale TEXT NOT NULL);
+CREATE TABLE sessioni (token TEXT PRIMARY KEY, utente_id TEXT NOT NULL REFERENCES utenti(id), scade INTEGER NOT NULL);
+CREATE TABLE tentativi (chiave TEXT NOT NULL, quando INTEGER NOT NULL);
+CREATE INDEX i_tentativi ON tentativi(chiave, quando);
+CREATE TABLE cantieri (id TEXT PRIMARY KEY, utente_id TEXT NOT NULL REFERENCES utenti(id), nome TEXT NOT NULL, indirizzo TEXT NOT NULL DEFAULT '', lat REAL, lng REAL, budget INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE spese (id TEXT PRIMARY KEY, cantiere_id TEXT NOT NULL REFERENCES cantieri(id) ON DELETE CASCADE, categoria TEXT NOT NULL, importo INTEGER NOT NULL, descrizione TEXT NOT NULL DEFAULT '', data INTEGER NOT NULL);
