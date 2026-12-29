@@ -191,5 +191,42 @@ app.post('/file/:id/elimina', async (c) => {
   return c.json({ ok: true });
 });
 
+const corpo = (c) => c.req.json().catch(() => ({}));
+app.get('/contatti', async (c) => {
+  const { results } = await c.env.DB.prepare('SELECT id, nome, ruolo, telefono FROM contatti WHERE utente_id=? ORDER BY nome').bind(c.get('utente').id).all();
+  return c.json(results);
+});
+app.post('/contatti/elimina', async (c) => {
+  const b = await corpo(c);
+  await c.env.DB.prepare('DELETE FROM contatti WHERE id=? AND utente_id=?').bind(testo(b.id), c.get('utente').id).run();
+  return c.json({ ok: true });
+});
+app.get('/cantieri/:id/contatti', async (c) => {
+  if (!(await mio(c))) return c.json({ error: 'Cantiere non trovato' }, 404);
+  const { results } = await c.env.DB.prepare('SELECT k.id, k.nome, k.ruolo, k.telefono FROM cantiere_contatti x JOIN contatti k ON k.id=x.contatto_id WHERE x.cantiere_id=? ORDER BY k.nome').bind(c.req.param('id')).all();
+  return c.json(results);
+});
+app.post('/cantieri/:id/contatti', async (c) => {
+  if (!(await mio(c))) return c.json({ error: 'Cantiere non trovato' }, 404);
+  const b = await corpo(c), utente = c.get('utente').id;
+  let id = testo(b.contatto);
+  if (id) {
+    if (!(await c.env.DB.prepare('SELECT 1 x FROM contatti WHERE id=? AND utente_id=?').bind(id, utente).first())) return c.json({ error: 'Contatto non trovato' }, 404);
+  } else {
+    const nome = testo(b.nome, 80), telefono = testo(b.telefono, 30);
+    if (!nome || !/^\+?[0-9 ().\/-]{5,}$/.test(telefono)) return c.json({ error: 'Inserisci nome e un numero di telefono valido' }, 400);
+    id = crypto.randomUUID();
+    await c.env.DB.prepare('INSERT INTO contatti VALUES (?,?,?,?,?)').bind(id, utente, nome, testo(b.ruolo, 60), telefono).run();
+  }
+  await c.env.DB.prepare('INSERT OR IGNORE INTO cantiere_contatti VALUES (?,?)').bind(c.req.param('id'), id).run();
+  return c.json({ ok: true });
+});
+app.post('/cantieri/:id/contatti/togli', async (c) => {
+  if (!(await mio(c))) return c.json({ error: 'Cantiere non trovato' }, 404);
+  const b = await corpo(c);
+  await c.env.DB.prepare('DELETE FROM cantiere_contatti WHERE cantiere_id=? AND contatto_id=?').bind(c.req.param('id'), testo(b.contatto)).run();
+  return c.json({ ok: true });
+});
+
 app.onError((e, c) => { console.error(e); return c.json({ error: 'Errore del server' }, 500); });
 export default app;

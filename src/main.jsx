@@ -90,6 +90,68 @@ function Allegati({ cantiere }) {
   );
 }
 
+// numeri senza prefisso internazionale: si assume l'Italia
+const whatsapp = (t) => { const n = t.replace(/\D/g, ''); return 'https://wa.me/' + (t.trim().startsWith('+') ? n : n.startsWith('00') ? n.slice(2) : '39' + n); };
+
+function Contatti({ cantiere }) {
+  const [lista, setLista] = useState([]);
+  const [rubrica, setRubrica] = useState([]);
+  const [aperto, setAperto] = useState(false);
+  const [errore, setErrore] = useState('');
+  const base = `/cantieri/${cantiere}/contatti`;
+  const carica = async () => {
+    try { const [a, b] = await Promise.all([api(base), api('/contatti')]); setLista(a); setRubrica(b); }
+    catch (x) { setErrore(x.message); }
+  };
+  useEffect(() => { carica(); }, [cantiere]);
+  const azione = async (path, body, domanda) => {
+    if (domanda && !window.confirm(domanda)) return;
+    try { await api(path, body); setErrore(''); await carica(); } catch (x) { setErrore(x.message); }
+  };
+  const liberi = rubrica.filter((r) => !lista.some((x) => x.id === r.id));
+  return (
+    <div className="card space-y-3">
+      <div className="flex items-center justify-between"><h3 className="font-semibold">Contatti</h3><button onClick={() => setAperto(!aperto)} className="text-orange-700 cursor-pointer">{aperto ? 'Chiudi' : 'Aggiungi'}</button></div>
+      {errore && <p role="alert" className="text-sm text-red-700">{errore}</p>}
+      {!lista.length && <p className="text-stone-500">Nessun contatto per questo cantiere.</p>}
+      <ul className="divide-y divide-stone-100">
+        {lista.map((k) => (
+          <li key={k.id} className="flex flex-wrap items-center gap-2 py-2">
+            <div className="min-w-0 flex-1"><p className="truncate font-medium">{k.nome}</p><p className="text-sm text-stone-500">{k.ruolo || k.telefono}</p></div>
+            <a href={`tel:${k.telefono.replace(/[^0-9+]/g, '')}`} className="btn !py-2 text-sm">Chiama</a>
+            <a href={whatsapp(k.telefono)} target="_blank" rel="noreferrer" className="rounded-xl bg-emerald-100 px-3 py-2 text-sm font-semibold text-emerald-900">WhatsApp</a>
+            <button onClick={() => azione(base + '/togli', { contatto: k.id })} className="text-sm text-red-700 cursor-pointer">Togli</button>
+          </li>
+        ))}
+      </ul>
+      {aperto && (
+        <div className="space-y-4 border-t border-stone-200 pt-3">
+          {!!liberi.length && (
+            <div>
+              <p className="mb-2 text-sm font-medium">Dalla tua rubrica</p>
+              <ul className="space-y-2">
+                {liberi.map((r) => (
+                  <li key={r.id} className="flex items-center gap-3">
+                    <span className="min-w-0 flex-1 truncate">{r.nome} <span className="text-sm text-stone-500">{r.ruolo}</span></span>
+                    <button onClick={() => azione(base, { contatto: r.id })} className="text-orange-700 cursor-pointer">Aggiungi</button>
+                    <button onClick={() => azione('/contatti/elimina', { id: r.id }, `Eliminare «${r.nome}» dalla rubrica e da tutti i cantieri?`)} className="text-sm text-red-700 cursor-pointer">Elimina</button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <p className="text-sm font-medium">Nuovo contatto</p>
+          <Form button="Salva contatto" onSend={async (d) => { await api(base, d); await carica(); }}>
+            <input name="nome" placeholder="Nome" required />
+            <input name="ruolo" placeholder="Ruolo (es. elettricista)" />
+            <input name="telefono" type="tel" placeholder="Telefono" required />
+          </Form>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Dettaglio({ c, onBack, onChange }) {
   const [spese, setSpese] = useState([]);
   const carica = () => api(`/cantieri/${c.id}/spese`).then(setSpese).catch(() => {});
@@ -129,6 +191,7 @@ function Dettaglio({ c, onBack, onChange }) {
           {spese.map((s) => (<li key={s.id} className="card flex justify-between gap-3"><div><p className="font-medium">{s.categoria}</p><p className="text-sm text-stone-500">{s.descrizione} · {new Date(s.data).toLocaleDateString('it-IT')}</p></div><p className="font-semibold">{euro(s.importo)}</p></li>))}
         </ul>
       </div>
+      <Contatti cantiere={c.id} />
       <Allegati cantiere={c.id} />
       <button onClick={elimina} className="w-full rounded-xl border border-red-300 py-3 font-medium text-red-700 cursor-pointer">Elimina cantiere</button>
     </div>
