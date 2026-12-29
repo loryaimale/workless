@@ -50,13 +50,24 @@ function Dettaglio({ c, onBack, onChange }) {
   const [spese, setSpese] = useState([]);
   const carica = () => api(`/cantieri/${c.id}/spese`).then(setSpese).catch(() => {});
   useEffect(() => { carica(); }, [c.id]);
+  const destinazione = encodeURIComponent(c.indirizzo || (c.lat != null ? `${c.lat},${c.lng}` : ''));
+  const elimina = async () => {
+    if (!window.confirm(`Eliminare «${c.nome}» e tutte le sue spese? Non si può annullare.`)) return;
+    try { await api(`/cantieri/${c.id}/elimina`, {}); await onChange(); onBack(); }
+    catch (x) { window.alert(x.message); }
+  };
   return (
     <div className="space-y-4">
       <button onClick={onBack} className="text-orange-700 cursor-pointer">← Tutti i cantieri</button>
       <div className="card">
         <h2 className="text-xl font-semibold">{c.nome}</h2>
         <p className="text-sm text-stone-500">{c.indirizzo}</p>
-        {c.lat != null && <a className="text-sm text-orange-700 underline" href={`https://www.google.com/maps?q=${c.lat},${c.lng}`} target="_blank" rel="noreferrer">Apri sulla mappa</a>}
+        {destinazione && (
+          <div className="mt-2 flex flex-wrap gap-2">
+            <a className="rounded-xl bg-amber-100 px-3 py-2 text-sm font-medium" href={`https://www.google.com/maps/search/?api=1&query=${destinazione}`} target="_blank" rel="noreferrer">Google Maps</a>
+            <a className="rounded-xl bg-amber-100 px-3 py-2 text-sm font-medium" href={`https://maps.apple.com/?q=${destinazione}`} target="_blank" rel="noreferrer">Apple Maps</a>
+          </div>
+        )}
         <p className="mt-2 text-2xl font-bold">{euro(c.speso)} <span className="text-sm font-normal text-stone-500">su {euro(c.budget)}</span></p>
         <Barra {...c} />
       </div>
@@ -74,6 +85,7 @@ function Dettaglio({ c, onBack, onChange }) {
           {spese.map((s) => (<li key={s.id} className="card flex justify-between gap-3"><div><p className="font-medium">{s.categoria}</p><p className="text-sm text-stone-500">{s.descrizione} · {new Date(s.data).toLocaleDateString('it-IT')}</p></div><p className="font-semibold">{euro(s.importo)}</p></li>))}
         </ul>
       </div>
+      <button onClick={elimina} className="w-full rounded-xl border border-red-300 py-3 font-medium text-red-700 cursor-pointer">Elimina cantiere</button>
     </div>
   );
 }

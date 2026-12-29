@@ -93,6 +93,15 @@ app.post('/cantieri', async (c) => {
   await c.env.DB.prepare('INSERT INTO cantieri VALUES (?,?,?,?,?,?,?)').bind(crypto.randomUUID(), c.get('utente').id, nome, testo(b.indirizzo, 200), coord(b.lat, 90), coord(b.lng, 180), budget).run();
   return c.json({ ok: true });
 });
+app.post('/cantieri/:id/elimina', async (c) => {
+  if (!(await mio(c))) return c.json({ error: 'Cantiere non trovato' }, 404);
+  const id = c.req.param('id');
+  await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM spese WHERE cantiere_id=?').bind(id),
+    c.env.DB.prepare('DELETE FROM cantieri WHERE id=?').bind(id),
+  ]);
+  return c.json({ ok: true });
+});
 app.get('/cantieri/:id/spese', async (c) => {
   if (!(await mio(c))) return c.json({ error: 'Cantiere non trovato' }, 404);
   const { results } = await c.env.DB.prepare('SELECT * FROM spese WHERE cantiere_id=? ORDER BY data DESC').bind(c.req.param('id')).all();
