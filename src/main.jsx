@@ -135,7 +135,41 @@ function Dettaglio({ c, onBack, onChange }) {
   );
 }
 
-function Cantieri({ nome, onExit }) {
+function Inviti({ onBack }) {
+  const [lista, setLista] = useState([]);
+  const [errore, setErrore] = useState('');
+  const carica = () => api('/inviti/lista').then(setLista).catch((x) => setErrore(x.message));
+  useEffect(() => { carica(); }, []);
+  const togli = async (email) => {
+    if (!window.confirm(`Togliere l'invito a ${email}?`)) return;
+    try { await api('/inviti/elimina', { email }); carica(); } catch (x) { setErrore(x.message); }
+  };
+  return (
+    <div className="space-y-4">
+      <button onClick={onBack} className="text-orange-700 cursor-pointer">← Torna ai cantieri</button>
+      <div className="card">
+        <h2 className="mb-3 text-xl font-semibold">Inviti</h2>
+        <Form button="Invita" onSend={async (d) => { await api('/inviti/aggiungi', d); await carica(); }}>
+          <input name="email" type="email" placeholder="Email da invitare" required />
+        </Form>
+        <p className="mt-3 text-sm text-stone-500">L’app non invia email: avvisa tu la persona di registrarsi su workless.day.</p>
+      </div>
+      {errore && <p role="alert" className="text-red-700">{errore}</p>}
+      <ul className="space-y-2">
+        {!lista.length && <li className="text-stone-500">Nessun invitato.</li>}
+        {lista.map((i) => (
+          <li key={i.email} className="card flex items-center justify-between gap-3">
+            <div className="min-w-0"><p className="truncate font-medium">{i.email}</p><p className="text-sm text-stone-500">{i.iscritto ? 'Già registrato' : 'In attesa'}</p></div>
+            <button onClick={() => togli(i.email)} className="text-sm text-red-700 cursor-pointer">Togli</button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function Cantieri({ nome, admin, onExit }) {
+  const [inviti, setInviti] = useState(false);
   const [lista, setLista] = useState([]);
   const [id, setId] = useState(null);
   const [nuovo, setNuovo] = useState(false);
@@ -146,8 +180,8 @@ function Cantieri({ nome, onExit }) {
   const posizione = () => navigator.geolocation.getCurrentPosition((p) => setPos({ lat: p.coords.latitude, lng: p.coords.longitude }), () => alert('Posizione non disponibile: controlla i permessi del browser.'));
   return (
     <div className="mx-auto max-w-4xl px-4 py-5 space-y-4">
-      <header className="flex items-center justify-between"><div><p className="text-sm text-stone-500">Ciao {nome}</p><h1 className="text-2xl font-bold text-amber-500">WorkLess</h1></div><button onClick={onExit} className="text-orange-700 cursor-pointer">Esci</button></header>
-      {scelto ? <Dettaglio c={scelto} onBack={() => setId(null)} onChange={carica} /> : (
+      <header className="flex items-center justify-between"><div><p className="text-sm text-stone-500">Ciao {nome}</p><h1 className="text-2xl font-bold text-amber-500">WorkLess</h1></div><div className="flex gap-4">{admin && <button onClick={() => { setInviti(true); setId(null); }} className="text-orange-700 cursor-pointer">Inviti</button>}<button onClick={onExit} className="text-orange-700 cursor-pointer">Esci</button></div></header>
+      {inviti ? <Inviti onBack={() => setInviti(false)} /> : scelto ? <Dettaglio c={scelto} onBack={() => setId(null)} onChange={carica} /> : (
         <>
           <div className="rounded-2xl bg-amber-500 p-5 text-amber-950"><p className="text-sm">Spesa totale</p><p className="text-3xl font-bold">{euro(lista.reduce((t, c) => t + c.speso, 0))}</p></div>
           <ul className="grid gap-3 md:grid-cols-2">
@@ -174,6 +208,6 @@ function App() {
   const [io, setIo] = useState();
   useEffect(() => { api('/io').then(setIo).catch(() => setIo(null)); }, []);
   if (io === undefined) return null;
-  return io ? <Cantieri nome={io.nome} onExit={async () => { await api('/esci', {}); setIo(null); }} /> : <Accesso onOk={setIo} />;
+  return io ? <Cantieri nome={io.nome} admin={io.admin} onExit={async () => { await api('/esci', {}); setIo(null); }} /> : <Accesso onOk={() => api('/io').then(setIo)} />;
 }
 createRoot(document.getElementById('root')).render(<App />);

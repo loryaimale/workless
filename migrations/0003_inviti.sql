@@ -1,0 +1,1 @@
+CREATE TABLE inviti (email TEXT PRIMARY KEY, data INTEGER NOT NULL);
