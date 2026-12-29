@@ -108,10 +108,13 @@ app.post('/esci', async (c) => {
   return c.json({ ok: true });
 });
 
-const mio = (c) => c.env.DB.prepare('SELECT * FROM cantieri WHERE id=? AND utente_id=?').bind(c.req.param('id'), c.get('utente').id).first();
+// accesso: proprietario oppure email presente nella squadra
+const ACCESSO = '(c.utente_id=?1 OR EXISTS (SELECT 1 FROM membri m WHERE m.cantiere_id=c.id AND m.email=?2))';
+const mio = (c) => c.env.DB.prepare(`SELECT c.*, c.utente_id=?1 proprietario FROM cantieri c WHERE c.id=?3 AND ${ACCESSO}`).bind(c.get('utente').id, c.get('utente').email, c.req.param('id')).first();
+const puo = (c, k, autore) => !!k.proprietario || autore === c.get('utente').id;
 
 app.get('/cantieri', async (c) => {
-  const { results } = await c.env.DB.prepare('SELECT c.*, COALESCE(SUM(s.importo),0) speso FROM cantieri c LEFT JOIN spese s ON s.cantiere_id=c.id WHERE c.utente_id=? GROUP BY c.id ORDER BY c.nome').bind(c.get('utente').id).all();
+  const { results } = await c.env.DB.prepare(`SELECT c.*, c.utente_id=?1 proprietario, (SELECT nome FROM utenti WHERE id=c.utente_id) capo, COALESCE(SUM(s.importo),0) speso FROM cantieri c LEFT JOIN spese s ON s.cantiere_id=c.id WHERE ${ACCESSO} GROUP BY c.id ORDER BY c.nome`).bind(c.get('utente').id, c.get('utente').email).all();
   return c.json(results);
 });
 app.post('/cantieri', async (c) => {
@@ -122,7 +125,7 @@ app.post('/cantieri', async (c) => {
   return c.json({ ok: true });
 });
 app.post('/cantieri/:id/elimina', async (c) => {
-  if (!(await mio(c))) return c.json({ error: 'Cantiere non trovato' }, 404);
+  if (!(await mio(c))?.proprietario) return c.json({ error: 'Cantiere non trovato' }, 404);
   const id = c.req.param('id');
   const { results } = await c.env.DB.prepare('SELECT id FROM allegati WHERE cantiere_id=?').bind(id).all();
   for (let i = 0; i < results.length; i += 1000) await c.env.FILE.delete(results.slice(i, i + 1000).map((f) => f.id));
@@ -134,23 +137,25 @@ app.post('/cantieri/:id/elimina', async (c) => {
   return c.json({ ok: true });
 });
 app.get('/cantieri/:id/spese', async (c) => {
-  if (!(await mio(c))) return c.json({ error: 'Cantiere non trovato' }, 404);
-  const { results } = await c.env.DB.prepare('SELECT * FROM spese WHERE cantiere_id=? ORDER BY data DESC').bind(c.req.param('id')).all();
-  return c.json(results);
+  const k = await mio(c);
+  if (!k) return c.json({ error: 'Cantiere non trovato' }, 404);
+  const { results } = await c.env.DB.prepare('SELECT s.*, u.nome autore FROM spese s LEFT JOIN utenti u ON u.id=s.autore_id WHERE s.cantiere_id=? ORDER BY s.data DESC').bind(k.id).all();
+  return c.json(results.map((s) => ({ ...s, puo: puo(c, k, s.autore_id) })));
 });
 app.post('/cantieri/:id/spese', async (c) => {
   if (!(await mio(c))) return c.json({ error: 'Cantiere non trovato' }, 404);
   const b = await c.req.json().catch(() => ({}));
   const importo = centesimi(b.importo);
   if (!['Materiali', 'Manodopera', 'Trasporto', 'Varie'].includes(b.categoria) || !importo) return c.json({ error: 'Controlla categoria e importo' }, 400);
-  await c.env.DB.prepare('INSERT INTO spese VALUES (?,?,?,?,?,?)').bind(crypto.randomUUID(), c.req.param('id'), b.categoria, importo, testo(b.descrizione, 200), Date.now()).run();
+  await c.env.DB.prepare('INSERT INTO spese (autore_id,id,cantiere_id,categoria,importo,descrizione,data) VALUES (?,?,?,?,?,?,?)').bind(c.get('utente').id, crypto.randomUUID(), c.req.param('id'), b.categoria, importo, testo(b.descrizione, 200), Date.now()).run();
   return c.json({ ok: true });
 });
 
 app.get('/cantieri/:id/file', async (c) => {
-  if (!(await mio(c))) return c.json({ error: 'Cantiere non trovato' }, 404);
-  const { results } = await c.env.DB.prepare('SELECT id, nome, tipo, dimensione, data FROM allegati WHERE cantiere_id=? ORDER BY data DESC').bind(c.req.param('id')).all();
-  return c.json(results);
+  const k = await mio(c);
+  if (!k) return c.json({ error: 'Cantiere non trovato' }, 404);
+  const { results } = await c.env.DB.prepare('SELECT id, nome, tipo, autore_id FROM allegati WHERE cantiere_id=? ORDER BY data DESC').bind(k.id).all();
+  return c.json(results.map((f) => ({ ...f, puo: puo(c, k, f.autore_id) })));
 });
 app.post('/cantieri/:id/file', async (c) => {
   if (!(await mio(c))) return c.json({ error: 'Cantiere non trovato' }, 404);
@@ -167,10 +172,10 @@ app.post('/cantieri/:id/file', async (c) => {
   try { nome = testo(decodeURIComponent(c.req.header('X-Nome-File')), 150) || nome; } catch {}
   const id = crypto.randomUUID();
   await c.env.FILE.put(id, dati);
-  await c.env.DB.prepare('INSERT INTO allegati VALUES (?,?,?,?,?,?)').bind(id, c.req.param('id'), nome, tipo, dati.byteLength, Date.now()).run();
+  await c.env.DB.prepare('INSERT INTO allegati (autore_id,id,cantiere_id,nome,tipo,dimensione,data) VALUES (?,?,?,?,?,?,?)').bind(c.get('utente').id, id, c.req.param('id'), nome, tipo, dati.byteLength, Date.now()).run();
   return c.json({ ok: true });
 });
-const mioFile = (c) => c.env.DB.prepare('SELECT a.* FROM allegati a JOIN cantieri c ON c.id=a.cantiere_id WHERE a.id=? AND c.utente_id=?').bind(c.req.param('id'), c.get('utente').id).first();
+const mioFile = (c) => c.env.DB.prepare(`SELECT a.*, c.utente_id=?1 proprietario FROM allegati a JOIN cantieri c ON c.id=a.cantiere_id WHERE a.id=?3 AND ${ACCESSO}`).bind(c.get('utente').id, c.get('utente').email, c.req.param('id')).first();
 app.get('/file/:id', async (c) => {
   const f = await mioFile(c);
   const o = f && await c.env.FILE.get(f.id);
@@ -185,7 +190,7 @@ app.get('/file/:id', async (c) => {
 });
 app.post('/file/:id/elimina', async (c) => {
   const f = await mioFile(c);
-  if (!f) return c.json({ error: 'File non trovato' }, 404);
+  if (!f || !puo(c, f, f.autore_id)) return c.json({ error: 'File non trovato' }, 404);
   await c.env.FILE.delete(f.id);
   await c.env.DB.prepare('DELETE FROM allegati WHERE id=?').bind(f.id).run();
   return c.json({ ok: true });
@@ -202,9 +207,10 @@ app.post('/contatti/elimina', async (c) => {
   return c.json({ ok: true });
 });
 app.get('/cantieri/:id/contatti', async (c) => {
-  if (!(await mio(c))) return c.json({ error: 'Cantiere non trovato' }, 404);
-  const { results } = await c.env.DB.prepare('SELECT k.id, k.nome, k.ruolo, k.telefono FROM cantiere_contatti x JOIN contatti k ON k.id=x.contatto_id WHERE x.cantiere_id=? ORDER BY k.nome').bind(c.req.param('id')).all();
-  return c.json(results);
+  const q = await mio(c);
+  if (!q) return c.json({ error: 'Cantiere non trovato' }, 404);
+  const { results } = await c.env.DB.prepare('SELECT k.id, k.nome, k.ruolo, k.telefono, x.autore_id FROM cantiere_contatti x JOIN contatti k ON k.id=x.contatto_id WHERE x.cantiere_id=? ORDER BY k.nome').bind(q.id).all();
+  return c.json(results.map((k) => ({ ...k, puo: puo(c, q, k.autore_id) })));
 });
 app.post('/cantieri/:id/contatti', async (c) => {
   if (!(await mio(c))) return c.json({ error: 'Cantiere non trovato' }, 404);
@@ -218,13 +224,40 @@ app.post('/cantieri/:id/contatti', async (c) => {
     id = crypto.randomUUID();
     await c.env.DB.prepare('INSERT INTO contatti VALUES (?,?,?,?,?)').bind(id, utente, nome, testo(b.ruolo, 60), telefono).run();
   }
-  await c.env.DB.prepare('INSERT OR IGNORE INTO cantiere_contatti VALUES (?,?)').bind(c.req.param('id'), id).run();
+  await c.env.DB.prepare('INSERT OR IGNORE INTO cantiere_contatti (cantiere_id,contatto_id,autore_id) VALUES (?,?,?)').bind(c.req.param('id'), id, utente).run();
   return c.json({ ok: true });
 });
 app.post('/cantieri/:id/contatti/togli', async (c) => {
-  if (!(await mio(c))) return c.json({ error: 'Cantiere non trovato' }, 404);
+  const k = await mio(c);
+  if (!k) return c.json({ error: 'Cantiere non trovato' }, 404);
   const b = await corpo(c);
-  await c.env.DB.prepare('DELETE FROM cantiere_contatti WHERE cantiere_id=? AND contatto_id=?').bind(c.req.param('id'), testo(b.contatto)).run();
+  await c.env.DB.prepare('DELETE FROM cantiere_contatti WHERE cantiere_id=?1 AND contatto_id=?2 AND (?3 OR autore_id=?4)').bind(k.id, testo(b.contatto), k.proprietario, c.get('utente').id).run();
+  return c.json({ ok: true });
+});
+
+app.post('/spese/:id/elimina', async (c) => {
+  await c.env.DB.prepare('DELETE FROM spese WHERE id=?1 AND EXISTS (SELECT 1 FROM cantieri c WHERE c.id=spese.cantiere_id AND (c.utente_id=?2 OR (spese.autore_id=?2 AND EXISTS (SELECT 1 FROM membri m WHERE m.cantiere_id=c.id AND m.email=?3)))) ').bind(c.req.param('id'), c.get('utente').id, c.get('utente').email).run();
+  return c.json({ ok: true });
+});
+
+const squadra = async (c) => (await mio(c))?.proprietario;
+app.get('/cantieri/:id/squadra', async (c) => {
+  if (!(await squadra(c))) return c.json({ error: 'Non autorizzato' }, 403);
+  const { results } = await c.env.DB.prepare('SELECT m.email, u.nome FROM membri m LEFT JOIN utenti u ON u.email=m.email WHERE m.cantiere_id=? ORDER BY m.email').bind(c.req.param('id')).all();
+  return c.json(results);
+});
+app.post('/cantieri/:id/squadra', async (c) => {
+  if (!(await squadra(c))) return c.json({ error: 'Non autorizzato' }, 403);
+  const email = testo((await corpo(c)).email).toLowerCase(), io = c.get('utente').email;
+  if (!/^\S+@\S+\.\S+$/.test(email) || email === io) return c.json({ error: 'Inserisci l’email di un’altra persona' }, 400);
+  await c.env.DB.prepare('INSERT OR IGNORE INTO membri VALUES (?,?)').bind(c.req.param('id'), email).run();
+  // solo l'amministratore può autorizzare nuove iscrizioni
+  if (amministratore(c, io)) await c.env.DB.prepare('INSERT OR IGNORE INTO inviti VALUES (?,?)').bind(email, Date.now()).run();
+  return c.json({ ok: true });
+});
+app.post('/cantieri/:id/squadra/togli', async (c) => {
+  if (!(await squadra(c))) return c.json({ error: 'Non autorizzato' }, 403);
+  await c.env.DB.prepare('DELETE FROM membri WHERE cantiere_id=? AND email=?').bind(c.req.param('id'), testo((await corpo(c)).email)).run();
   return c.json({ ok: true });
 });
 

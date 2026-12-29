@@ -82,7 +82,7 @@ function Allegati({ cantiere }) {
                 : <span className="flex h-28 items-center justify-center bg-amber-100 font-semibold">{f.tipo === 'application/pdf' ? 'PDF' : 'FOTO'}</span>}
               <span className="block truncate px-2 pt-2 text-sm">{f.nome}</span>
             </a>
-            <button onClick={() => elimina(f)} className="px-2 py-2 text-sm text-red-700 cursor-pointer">Elimina</button>
+            {f.puo && <button onClick={() => elimina(f)} className="px-2 py-2 text-sm text-red-700 cursor-pointer">Elimina</button>}
           </li>
         ))}
       </ul>
@@ -120,7 +120,7 @@ function Contatti({ cantiere }) {
             <div className="min-w-0 flex-1"><p className="truncate font-medium">{k.nome}</p><p className="text-sm text-stone-500">{k.ruolo || k.telefono}</p></div>
             <a href={`tel:${k.telefono.replace(/[^0-9+]/g, '')}`} className="btn !py-2 text-sm">Chiama</a>
             <a href={whatsapp(k.telefono)} target="_blank" rel="noreferrer" className="rounded-xl bg-emerald-100 px-3 py-2 text-sm font-semibold text-emerald-900">WhatsApp</a>
-            <button onClick={() => azione(base + '/togli', { contatto: k.id })} className="text-sm text-red-700 cursor-pointer">Togli</button>
+            {k.puo && <button onClick={() => azione(base + '/togli', { contatto: k.id })} className="text-sm text-red-700 cursor-pointer">Togli</button>}
           </li>
         ))}
       </ul>
@@ -148,6 +148,36 @@ function Contatti({ cantiere }) {
           </Form>
         </div>
       )}
+    </div>
+  );
+}
+
+function Squadra({ cantiere }) {
+  const [lista, setLista] = useState([]);
+  const [errore, setErrore] = useState('');
+  const base = `/cantieri/${cantiere}/squadra`;
+  const carica = () => api(base).then(setLista).catch((x) => setErrore(x.message));
+  useEffect(() => { carica(); }, [cantiere]);
+  const togli = async (email) => {
+    if (!window.confirm(`Togliere ${email} dalla squadra?`)) return;
+    try { await api(base + '/togli', { email }); carica(); } catch (x) { setErrore(x.message); }
+  };
+  return (
+    <div className="card space-y-3">
+      <h3 className="font-semibold">Squadra</h3>
+      <p className="text-sm text-stone-500">Chi aggiungi vede spese, budget, file e contatti di questo cantiere.</p>
+      {errore && <p role="alert" className="text-sm text-red-700">{errore}</p>}
+      <ul className="divide-y divide-stone-100">
+        {lista.map((p) => (
+          <li key={p.email} className="flex items-center justify-between gap-3 py-2">
+            <div className="min-w-0"><p className="truncate font-medium">{p.nome || p.email}</p><p className="truncate text-sm text-stone-500">{p.nome ? p.email : 'Non ancora registrato'}</p></div>
+            <button onClick={() => togli(p.email)} className="text-sm text-red-700 cursor-pointer">Togli</button>
+          </li>
+        ))}
+      </ul>
+      <Form button="Aggiungi alla squadra" onSend={async (d) => { await api(base, d); await carica(); }}>
+        <input name="email" type="email" placeholder="Email del collega" required />
+      </Form>
     </div>
   );
 }
@@ -188,12 +218,14 @@ function Dettaglio({ c, onBack, onChange }) {
         </div>
         <ul className="space-y-2">
           {!spese.length && <li className="text-stone-500">Nessuna spesa registrata.</li>}
-          {spese.map((s) => (<li key={s.id} className="card flex justify-between gap-3"><div><p className="font-medium">{s.categoria}</p><p className="text-sm text-stone-500">{s.descrizione} · {new Date(s.data).toLocaleDateString('it-IT')}</p></div><p className="font-semibold">{euro(s.importo)}</p></li>))}
+          {spese.map((s) => (<li key={s.id} className="card flex justify-between gap-3"><div><p className="font-medium">{s.categoria}</p><p className="text-sm text-stone-500">{s.descrizione} · {new Date(s.data).toLocaleDateString('it-IT')}{s.autore ? ` · ${s.autore}` : ''}</p></div><div className="text-right"><p className="font-semibold">{euro(s.importo)}</p>{s.puo && <button onClick={async () => { if (!window.confirm('Eliminare questa spesa?')) return; try { await api(`/spese/${s.id}/elimina`, {}); await carica(); await onChange(); } catch (x) { window.alert(x.message); } }} className="text-sm text-red-700 cursor-pointer">Elimina</button>}</div></li>))}
         </ul>
       </div>
+      {!!c.proprietario && <Squadra cantiere={c.id} />}
+      {!c.proprietario && <p className="text-sm text-stone-500">Cantiere condiviso con te da {c.capo}.</p>}
       <Contatti cantiere={c.id} />
       <Allegati cantiere={c.id} />
-      <button onClick={elimina} className="w-full rounded-xl border border-red-300 py-3 font-medium text-red-700 cursor-pointer">Elimina cantiere</button>
+      {!!c.proprietario && <button onClick={elimina} className="w-full rounded-xl border border-red-300 py-3 font-medium text-red-700 cursor-pointer">Elimina cantiere</button>}
     </div>
   );
 }
@@ -248,7 +280,7 @@ function Cantieri({ nome, admin, onExit }) {
         <>
           <div className="rounded-2xl bg-amber-500 p-5 text-amber-950"><p className="text-sm">Spesa totale</p><p className="text-3xl font-bold">{euro(lista.reduce((t, c) => t + c.speso, 0))}</p></div>
           <ul className="grid gap-3 md:grid-cols-2">
-            {lista.map((c) => (<li key={c.id}><button onClick={() => setId(c.id)} className="card w-full text-left cursor-pointer hover:border-amber-400"><div className="flex justify-between gap-3"><span className="font-semibold">{c.nome}</span><span>{euro(c.speso)}</span></div><p className="text-sm text-stone-500">{c.indirizzo || 'Indirizzo non indicato'}</p><Barra {...c} /></button></li>))}
+            {lista.map((c) => (<li key={c.id}><button onClick={() => setId(c.id)} className="card w-full text-left cursor-pointer hover:border-amber-400"><div className="flex justify-between gap-3"><span className="font-semibold">{c.nome}{!c.proprietario && <span className="ml-2 rounded-full bg-emerald-100 px-2 py-0.5 text-xs text-emerald-900">Condiviso</span>}</span><span>{euro(c.speso)}</span></div><p className="text-sm text-stone-500">{c.indirizzo || 'Indirizzo non indicato'}</p><Barra {...c} /></button></li>))}
           </ul>
           {!lista.length && <p className="text-stone-500">Nessun cantiere: creane uno.</p>}
           {!nuovo ? <button className="btn w-full" onClick={() => setNuovo(true)}>Nuovo cantiere</button> : (
