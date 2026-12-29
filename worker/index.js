@@ -15,12 +15,17 @@ const testo = (v, max = 120) => (typeof v === 'string' ? v.trim().slice(0, max) 
 const centesimi = (v) => { const n = Math.round(Number(String(v ?? '').replace(',', '.')) * 100); return Number.isFinite(n) && n >= 0 && n <= 1e11 ? n : null; };
 const coord = (v, max) => (typeof v === 'number' && Math.abs(v) <= max ? v : null);
 
-app.use('*', bodyLimit({ maxSize: 10 * 1024 }));
+const MB = 1024 * 1024;
+const TIPI = ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif', 'application/pdf'];
+const caricamento = (c) => c.req.method === 'POST' && /^\/api\/cantieri\/[^/]+\/file$/.test(c.req.path);
+const piccolo = bodyLimit({ maxSize: 10 * 1024 });
+app.use('*', (c, next) => (caricamento(c) ? next() : piccolo(c, next)));
 app.use('*', async (c, next) => {
   const origin = c.req.header('Origin');
   if (c.req.method !== 'GET') {
     if (origin && origin !== new URL(c.req.url).origin) return c.json({ error: 'Richiesta non consentita' }, 403);
-    if (!c.req.header('Content-Type')?.startsWith('application/json')) return c.json({ error: 'Formato non valido' }, 415);
+    const atteso = caricamento(c) ? c.req.header('X-Nome-File') : c.req.header('Content-Type')?.startsWith('application/json');
+    if (!atteso) return c.json({ error: 'Formato non valido' }, 415);
   }
   await next();
   c.header('Cache-Control', 'no-store');
@@ -96,7 +101,10 @@ app.post('/cantieri', async (c) => {
 app.post('/cantieri/:id/elimina', async (c) => {
   if (!(await mio(c))) return c.json({ error: 'Cantiere non trovato' }, 404);
   const id = c.req.param('id');
+  const { results } = await c.env.DB.prepare('SELECT id FROM allegati WHERE cantiere_id=?').bind(id).all();
+  for (let i = 0; i < results.length; i += 1000) await c.env.FILE.delete(results.slice(i, i + 1000).map((f) => f.id));
   await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM allegati WHERE cantiere_id=?').bind(id),
     c.env.DB.prepare('DELETE FROM spese WHERE cantiere_id=?').bind(id),
     c.env.DB.prepare('DELETE FROM cantieri WHERE id=?').bind(id),
   ]);
@@ -113,6 +121,50 @@ app.post('/cantieri/:id/spese', async (c) => {
   const importo = centesimi(b.importo);
   if (!['Materiali', 'Manodopera', 'Trasporto', 'Varie'].includes(b.categoria) || !importo) return c.json({ error: 'Controlla categoria e importo' }, 400);
   await c.env.DB.prepare('INSERT INTO spese VALUES (?,?,?,?,?,?)').bind(crypto.randomUUID(), c.req.param('id'), b.categoria, importo, testo(b.descrizione, 200), Date.now()).run();
+  return c.json({ ok: true });
+});
+
+app.get('/cantieri/:id/file', async (c) => {
+  if (!(await mio(c))) return c.json({ error: 'Cantiere non trovato' }, 404);
+  const { results } = await c.env.DB.prepare('SELECT id, nome, tipo, dimensione, data FROM allegati WHERE cantiere_id=? ORDER BY data DESC').bind(c.req.param('id')).all();
+  return c.json(results);
+});
+app.post('/cantieri/:id/file', async (c) => {
+  if (!(await mio(c))) return c.json({ error: 'Cantiere non trovato' }, 404);
+  const tipo = c.req.header('Content-Type') || '';
+  if (!TIPI.includes(tipo)) return c.json({ error: 'Puoi caricare solo foto e PDF' }, 415);
+  const troppo = () => c.json({ error: 'File troppo grande: massimo 10 MB' }, 413);
+  if (Number(c.req.header('Content-Length')) > 10 * MB) return troppo();
+  const dati = await c.req.arrayBuffer();
+  if (dati.byteLength > 10 * MB) return troppo();
+  // tetto totale sotto i 10 GB gratuiti di R2
+  const { tot } = await c.env.DB.prepare('SELECT COALESCE(SUM(dimensione),0) tot FROM allegati').first();
+  if (tot + dati.byteLength > 9 * 1024 * MB) return c.json({ error: 'Spazio di archiviazione esaurito' }, 507);
+  let nome = 'file';
+  try { nome = testo(decodeURIComponent(c.req.header('X-Nome-File')), 150) || nome; } catch {}
+  const id = crypto.randomUUID();
+  await c.env.FILE.put(id, dati);
+  await c.env.DB.prepare('INSERT INTO allegati VALUES (?,?,?,?,?,?)').bind(id, c.req.param('id'), nome, tipo, dati.byteLength, Date.now()).run();
+  return c.json({ ok: true });
+});
+const mioFile = (c) => c.env.DB.prepare('SELECT a.* FROM allegati a JOIN cantieri c ON c.id=a.cantiere_id WHERE a.id=? AND c.utente_id=?').bind(c.req.param('id'), c.get('utente').id).first();
+app.get('/file/:id', async (c) => {
+  const f = await mioFile(c);
+  const o = f && await c.env.FILE.get(f.id);
+  if (!o) return c.json({ error: 'File non trovato' }, 404);
+  const inLinea = ['image/jpeg', 'image/png', 'image/webp'].includes(f.tipo);
+  return c.body(o.body, 200, {
+    'Content-Type': f.tipo,
+    'Content-Disposition': `${inLinea ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(f.nome)}`,
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': "default-src 'none'; sandbox",
+  });
+});
+app.post('/file/:id/elimina', async (c) => {
+  const f = await mioFile(c);
+  if (!f) return c.json({ error: 'File non trovato' }, 404);
+  await c.env.FILE.delete(f.id);
+  await c.env.DB.prepare('DELETE FROM allegati WHERE id=?').bind(f.id).run();
   return c.json({ ok: true });
 });
 

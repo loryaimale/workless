@@ -46,13 +46,57 @@ function Barra({ speso, budget }) {
   return (<div className="mt-3 h-2 overflow-hidden rounded-full bg-stone-100"><div className={`h-full ${p >= 0.95 ? 'bg-orange-600' : p >= 0.7 ? 'bg-amber-500' : 'bg-emerald-600'}`} style={{ width: `${Math.min(100, p * 100)}%` }} /></div>);
 }
 
+function Allegati({ cantiere }) {
+  const [file, setFile] = useState([]);
+  const [stato, setStato] = useState('');
+  const carica = () => api(`/cantieri/${cantiere}/file`).then(setFile).catch((x) => setStato(x.message));
+  useEffect(() => { carica(); }, [cantiere]);
+  const invia = async (e) => {
+    const input = e.target, scelti = [...input.files];
+    let errore = '';
+    for (const [i, f] of scelti.entries()) {
+      setStato(`Carico ${i + 1} di ${scelti.length}…`);
+      try {
+        const r = await fetch(`/api/cantieri/${cantiere}/file`, { method: 'POST', headers: { 'Content-Type': f.type, 'X-Nome-File': encodeURIComponent(f.name) }, body: f });
+        if (!r.ok) errore = `${f.name}: ${(await r.json().catch(() => ({}))).error || 'caricamento non riuscito'}`;
+      } catch { errore = `${f.name}: connessione non riuscita`; }
+    }
+    input.value = ''; setStato(errore); carica();
+  };
+  const elimina = async (f) => {
+    if (!window.confirm(`Eliminare «${f.nome}»?`)) return;
+    try { await api(`/file/${f.id}/elimina`, {}); carica(); } catch (x) { setStato(x.message); }
+  };
+  return (
+    <div className="card space-y-3">
+      <h3 className="font-semibold">File e foto</h3>
+      <label className="btn block text-center">Aggiungi foto o PDF<input type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,application/pdf" multiple hidden onChange={invia} /></label>
+      {stato && <p role="status" className="text-sm text-stone-600">{stato}</p>}
+      {!file.length && <p className="text-stone-500">Nessun file caricato.</p>}
+      <ul className="grid grid-cols-2 gap-3 md:grid-cols-4">
+        {file.map((f) => (
+          <li key={f.id} className="overflow-hidden rounded-xl border border-stone-200">
+            <a href={`/api/file/${f.id}`} target="_blank" rel="noreferrer" className="block">
+              {['image/jpeg', 'image/png', 'image/webp'].includes(f.tipo)
+                ? <img src={`/api/file/${f.id}`} alt={f.nome} loading="lazy" className="h-28 w-full object-cover" />
+                : <span className="flex h-28 items-center justify-center bg-amber-100 font-semibold">{f.tipo === 'application/pdf' ? 'PDF' : 'FOTO'}</span>}
+              <span className="block truncate px-2 pt-2 text-sm">{f.nome}</span>
+            </a>
+            <button onClick={() => elimina(f)} className="px-2 py-2 text-sm text-red-700 cursor-pointer">Elimina</button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function Dettaglio({ c, onBack, onChange }) {
   const [spese, setSpese] = useState([]);
   const carica = () => api(`/cantieri/${c.id}/spese`).then(setSpese).catch(() => {});
   useEffect(() => { carica(); }, [c.id]);
   const destinazione = encodeURIComponent(c.indirizzo || (c.lat != null ? `${c.lat},${c.lng}` : ''));
   const elimina = async () => {
-    if (!window.confirm(`Eliminare «${c.nome}» e tutte le sue spese? Non si può annullare.`)) return;
+    if (!window.confirm(`Eliminare «${c.nome}» con tutte le spese e i file? Non si può annullare.`)) return;
     try { await api(`/cantieri/${c.id}/elimina`, {}); await onChange(); onBack(); }
     catch (x) { window.alert(x.message); }
   };
@@ -85,6 +129,7 @@ function Dettaglio({ c, onBack, onChange }) {
           {spese.map((s) => (<li key={s.id} className="card flex justify-between gap-3"><div><p className="font-medium">{s.categoria}</p><p className="text-sm text-stone-500">{s.descrizione} · {new Date(s.data).toLocaleDateString('it-IT')}</p></div><p className="font-semibold">{euro(s.importo)}</p></li>))}
         </ul>
       </div>
+      <Allegati cantiere={c.id} />
       <button onClick={elimina} className="w-full rounded-xl border border-red-300 py-3 font-medium text-red-700 cursor-pointer">Elimina cantiere</button>
     </div>
   );
