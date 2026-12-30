@@ -654,6 +654,14 @@ app.post('/azienda', soloDirezione, async (c) => {
   await c.env.DB.prepare('UPDATE azienda SET nome=?, indirizzo=?, piva=?, telefono=?, email=?, condizioni=? WHERE id=1').bind(testo(b.nome, 120), testo(b.indirizzo, 200), testo(b.piva, 40), testo(b.telefono, 40), testo(b.email), testo(b.condizioni, 3000)).run();
   return c.json({ ok: true });
 });
+// posizione e grandezza del logo sul preventivo
+app.post('/azienda/stile', soloDirezione, async (c) => {
+  const b = await c.req.json().catch(() => ({}));
+  if (!['sinistra', 'centro', 'destra'].includes(b.pos) || !Number.isInteger(b.dim) || b.dim < 15 || b.dim > 100) return c.json({ error: 'Impostazioni del logo non valide' }, 400);
+  await c.env.DB.prepare('UPDATE azienda SET logo_pos=?, logo_dim=? WHERE id=1').bind(b.pos, b.dim).run();
+  return c.json({ ok: true });
+});
+
 app.post('/azienda/logo', soloDirezione, async (c) => {
   const tipo = c.req.header('Content-Type') || '';
   if (!['image/png', 'image/jpeg', 'image/webp'].includes(tipo)) return c.json({ error: 'Il logo deve essere un’immagine PNG o JPG' }, 415);

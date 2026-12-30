@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { caricaLogo, larghezzaLogo, useLogo } from './logo.js';
 import { useAggiorna, occupato } from './aggiorna.js';
 import { conferma } from './conferma.js';
 import { UNITA_PREV, ALIQUOTE, leggiNumero, importoRiga, totali } from './calcolo.js';
@@ -122,12 +123,20 @@ function Editor({ p, api, azienda, onFatto, onAnnulla }) {
 }
 
 // il foglio che si vede e che diventa PDF
+// il logo come starà sul foglio
+function Logo({ logo, pos, dim }) {
+  if (!logo) return null;
+  const posto = { sinistra: 'mr-auto', centro: 'mx-auto', destra: 'ml-auto' }[pos];
+  return <img src={logo.dati} alt="Logo" style={{ width: `${larghezzaLogo(logo, dim)}%` }} className={`block h-auto ${posto}`} />;
+}
+
 function Foglio({ p, a }) {
+  const logo = useLogo(a.logo);
   return (
     <article className="card space-y-6 !p-5 text-sm print:!border-0 print:!p-0">
       <header className="flex flex-wrap items-start justify-between gap-4 border-b-4 border-amber-500 pb-4">
+        {logo && <div className="w-full"><Logo logo={logo} pos={a.logo_pos} dim={a.logo_dim} /></div>}
         <div className="min-w-0">
-          {a.logo && <img src={`/api/azienda/logo?v=${a.logo}`} alt="Logo" className="mb-2 max-h-20 max-w-48 object-contain" />}
           <p className="text-lg font-bold">{a.nome}</p>
           <p className="whitespace-pre-line text-stone-600">{[a.indirizzo, a.piva && `P.IVA ${a.piva}`, a.telefono, a.email].filter(Boolean).join('\n')}</p>
         </div>
@@ -194,7 +203,6 @@ function Scheda({ p, api, azienda, apri, ricarica, onBack, onModifica, apriCanti
       .catch(() => attivo && setErrore('Non riesco a preparare il PDF: ricarica la pagina.'));
     return () => { attivo = false; };
   }, [azienda.logo]);
-  async function caricaLogo(url) { return (await import('./pdf.js')).caricaLogo(url); }
   const pdf = async () => {
     setErrore('');
     try {
@@ -238,6 +246,10 @@ function Scheda({ p, api, azienda, apri, ricarica, onBack, onModifica, apriCanti
 
 function Azienda({ api, Form, azienda, ricarica, onBack }) {
   const [stato, setStato] = useState('');
+  const [pos, setPos] = useState(azienda.logo_pos);
+  const [dim, setDim] = useState(azienda.logo_dim);
+  const immagine = useLogo(azienda.logo);
+  const salvaStile = () => api('/azienda/stile', { pos, dim });
   const logo = (e) => occupato(async () => {
     const input = e.target, f = input.files[0];
     if (!f) return;
@@ -252,12 +264,34 @@ function Azienda({ api, Form, azienda, ricarica, onBack }) {
     <div className="max-w-xl space-y-4">
       <div><button onClick={onBack} className="azione">← Preventivi</button><h2 className="text-2xl font-bold">Dati azienda</h2></div>
       <div className="card space-y-3">
-        {azienda.logo && <img src={`/api/azienda/logo?v=${azienda.logo}`} alt="Logo" className="max-h-24 max-w-56 object-contain" />}
+        {immagine && (
+          <>
+            <p className="text-sm font-semibold">Anteprima della parte alta del foglio</p>
+            <div className="rounded-lg border border-stone-300 bg-white p-[7%]">
+              <Logo logo={immagine} pos={pos} dim={dim} />
+              <div className="mt-4 flex justify-between border-b-4 border-amber-500 pb-3" aria-hidden="true">
+                <div className="w-1/3 space-y-1"><div className="h-2 rounded bg-stone-300" /><div className="h-2 w-2/3 rounded bg-stone-200" /></div>
+                <div className="w-1/4 space-y-1"><div className="h-2 rounded bg-stone-300" /><div className="h-2 rounded bg-stone-200" /></div>
+              </div>
+            </div>
+            <div className="grid grid-cols-3 gap-2" role="group" aria-label="Posizione del logo">
+              {[['sinistra', 'Sinistra'], ['centro', 'Centro'], ['destra', 'Destra']].map(([v, nome]) => (
+                <button key={v} type="button" aria-pressed={pos === v} onClick={() => { setPos(v); setStato(''); }} className={`${pos === v ? 'btn' : 'btn2'} !px-2 !py-3 !text-sm`}>{nome}</button>
+              ))}
+            </div>
+            <label className="block text-sm font-semibold">Grandezza
+              <input type="range" min="15" max="100" value={dim} onChange={(e) => { setDim(Number(e.target.value)); setStato(''); }} className="mt-2 w-full accent-amber-500" />
+            </label>
+            <button type="button" className="btn w-full" onClick={() => occupato(async () => {
+              try { await salvaStile(); await ricarica(); setStato('Posizione e grandezza salvate.'); } catch (x) { setStato(x.message); }
+            })}>Salva posizione e grandezza</button>
+          </>
+        )}
         <label className="btn2 block !py-3 text-center">{azienda.logo ? 'Cambia logo' : 'Carica il logo (PNG o JPG, massimo 1 MB)'}<input type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={logo} /></label>
         {stato && <p role="status" className="text-sm text-stone-600">{stato}</p>}
       </div>
       <div className="card">
-        <Form button="Salva dati" onSend={async (d) => { await api('/azienda', d); await ricarica(); setStato(''); onBack(); }}>
+        <Form button="Salva dati" onSend={async (d) => { await api('/azienda', d); await salvaStile(); await ricarica(); setStato(''); onBack(); }}>
           <input name="nome" placeholder="Nome dell’azienda" aria-label="Nome dell’azienda" defaultValue={azienda.nome} />
           <input name="indirizzo" placeholder="Indirizzo" aria-label="Indirizzo" defaultValue={azienda.indirizzo} />
           <input name="piva" placeholder="Partita IVA" aria-label="Partita IVA" defaultValue={azienda.piva} />

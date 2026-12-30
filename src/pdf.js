@@ -1,5 +1,6 @@
 // crea il PDF del preventivo (A4, misure in millimetri)
 import { importoRiga, totali } from './calcolo.js';
+import { larghezzaLogo } from './logo.js';
 
 const M = 14, L = 210, FONDO = 297 - 18;
 const AMBRA = [245, 158, 11], GRIGIO = [110, 105, 100], NERO = [30, 30, 30];
@@ -18,20 +19,21 @@ export function creaPdf(jsPDF, p, a, logo) {
   // testo lungo, che può continuare sulla pagina dopo
   const paragrafo = (t, x, larghezza, passo = 4.6) => { for (const r of righeDi(t, larghezza)) { spazio(passo); d.text(r, x, y); y += passo; } };
 
-  // intestazione: azienda a sinistra, numero a destra
+  // intestazione: logo su una riga sua, poi azienda a sinistra e numero a destra
   if (logo) {
-    const s = Math.min(50 / logo.larghezza, 22 / logo.altezza);
-    d.addImage(logo.dati, 'PNG', M, y, logo.larghezza * s, logo.altezza * s);
-    y += logo.altezza * s + 6;
+    const w = (L - 2 * M) * larghezzaLogo(logo, a.logo_dim) / 100, h = w * logo.altezza / logo.larghezza;
+    const x = a.logo_pos === 'sinistra' ? M : a.logo_pos === 'destra' ? L - M - w : (L - w) / 2;
+    d.addImage(logo.dati, 'PNG', x, y, w, h, undefined, 'FAST');
+    y += h + 8;
   } else y += 4;
   const inizio = y;
   stile(13, true);
   paragrafo(a.nome, M, 100, 5.5);
   stile(9, false, GRIGIO);
   paragrafo([a.indirizzo, a.piva && `P.IVA ${a.piva}`, a.telefono, a.email].filter(Boolean).join('\n'), M, 100, 4.2);
-  stile(15, true); d.text(`Preventivo n. ${p.numero}/${p.anno}`, L - M, M + 6, { align: 'right' });
-  stile(10); d.text(`Data: ${data(p.data)}`, L - M, M + 12, { align: 'right' }); d.text(`Valido ${p.validita} giorni`, L - M, M + 17, { align: 'right' });
-  y = Math.max(y, inizio, M + 20) + 2;
+  stile(15, true); d.text(`Preventivo n. ${p.numero}/${p.anno}`, L - M, inizio, { align: 'right' });
+  stile(10); d.text(`Data: ${data(p.data)}`, L - M, inizio + 6, { align: 'right' }); d.text(`Valido ${p.validita} giorni`, L - M, inizio + 11, { align: 'right' });
+  y = Math.max(y, inizio + 15) + 2;
   d.setDrawColor(...AMBRA); d.setLineWidth(1.2); d.line(M, y, L - M, y); y += 9;
 
   stile(9, false, GRIGIO); d.text('Cliente', M, y); y += 5;
@@ -84,16 +86,3 @@ export function creaPdf(jsPDF, p, a, logo) {
   if (pagine > 1) for (let i = 1; i <= pagine; i++) { d.setPage(i); stile(8, false, GRIGIO); d.text(`Pagina ${i} di ${pagine}`, L - M, 297 - 8, { align: 'right' }); }
   return d.output('blob');
 }
-
-// il logo, ridisegnato come PNG (il PDF non legge tutti i formati)
-export const caricaLogo = (url) => new Promise((ok) => {
-  const img = new Image();
-  img.onload = () => {
-    const s = Math.min(1, 800 / Math.max(img.naturalWidth, img.naturalHeight));
-    const tela = Object.assign(document.createElement('canvas'), { width: Math.round(img.naturalWidth * s), height: Math.round(img.naturalHeight * s) });
-    tela.getContext('2d').drawImage(img, 0, 0, tela.width, tela.height);
-    ok({ dati: tela.toDataURL('image/png'), larghezza: tela.width, altezza: tela.height });
-  };
-  img.onerror = () => ok(null);
-  img.src = url;
-});
