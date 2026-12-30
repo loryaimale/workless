@@ -1,0 +1,31 @@
+const DISEGNI = {
+  cantieri: 'M4 21V5l8-3 8 3v16M9 21v-5h6v5M8 8h2M14 8h2M8 12h2M14 12h2',
+  rubrica: 'M6 3h13v18H6zM3 8h3M3 16h3M12.5 8.5a2 2 0 1 0 0 4 2 2 0 0 0 0-4M9 17c1-3 6-3 7 0',
+  inviti: 'M9 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8M2 21c1-7 13-7 14 0M19 8v6M16 11h6',
+  profilo: 'M12 3a5 5 0 1 0 0 10 5 5 0 0 0 0-10M3 22c2-8 16-8 18 0',
+};
+
+export const Icona = ({ nome }) => (
+  <svg viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={DISEGNI[nome]} /></svg>
+);
+
+// Telefono: pulsante fisso in basso che apre il modulo dal fondo.
+// Computer: il modulo resta visibile accanto all'elenco (oppure in una finestra, se "finestra").
+export function Pannello({ etichetta, titolo = etichetta, aperto, onApri, onChiudi, finestra, children }) {
+  return (
+    <>
+      <button onClick={onApri} className={`btn fixed inset-x-4 bottom-20 z-10 shadow-lg ${finestra ? 'md:static md:shadow-none' : 'md:hidden'}`}>+ {etichetta}</button>
+      <div className={`${aperto ? 'fixed inset-0 z-30 flex items-end justify-center bg-black/40 md:items-center' : 'hidden'} ${finestra ? '' : 'md:static md:z-auto md:block md:bg-transparent'}`} onClick={(e) => e.target === e.currentTarget && onChiudi()}>
+        <div role="group" aria-label={titolo} className={`max-h-[85vh] w-full overflow-y-auto rounded-t-3xl bg-white p-5 md:max-w-md md:rounded-2xl ${finestra ? '' : 'md:sticky md:top-4 md:max-h-none md:max-w-none md:border md:border-stone-200 md:p-4'}`}>
+          <div className="mb-3 flex items-center justify-between gap-3">
+            <h3 className="font-semibold">{titolo}</h3>
+            <button type="button" onClick={onChiudi} className={`azione ${finestra ? '' : 'md:hidden'}`}>Chiudi</button>
+          </div>
+          {children}
+        </div>
+      </div>
+    </>
+  );
+}
+
+export const Colonne = ({ children }) => <div className="grid grid-cols-1 gap-4 md:grid-cols-[18rem_minmax(0,1fr)] md:items-start">{children}</div>;

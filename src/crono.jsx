@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Pannello, Colonne } from './ui.jsx';
 
 const STATI = ['da fare', 'in corso', 'finita'];
 const COLORI = { 'da fare': 'bg-stone-400', 'in corso': 'bg-amber-500', finita: 'bg-emerald-600' };
@@ -8,26 +9,26 @@ const breve = (d) => new Date(d + 'T00:00:00Z').toLocaleDateString('it-IT', { da
 export default function Crono({ cantiere, api }) {
   const [fasi, setFasi] = useState([]);
   const [contatti, setContatti] = useState([]);
-  const [form, setForm] = useState(null); // null = chiuso, {} = nuova fase, fase = modifica
+  const [form, setForm] = useState({}); // {} = nuova fase, fase = modifica
+  const [aperto, setAperto] = useState(false);
   const [errore, setErrore] = useState('');
   const [attesa, setAttesa] = useState(false);
   const base = `/cantieri/${cantiere}/fasi`;
   const carica = () => api(base).then(setFasi).catch((x) => setErrore(x.message));
   useEffect(() => { carica(); }, [cantiere]);
 
-  const apri = async (f) => {
-    setErrore('');
-    try { setContatti(await api(`/cantieri/${cantiere}/contatti`)); } catch (x) { setErrore(x.message); }
-    setForm(f);
-  };
+  const leggiContatti = () => api(`/cantieri/${cantiere}/contatti`).then(setContatti).catch((x) => setErrore(x.message));
+  useEffect(() => { leggiContatti(); }, [cantiere]);
+  const apri = (f) => { setErrore(''); setForm(f); setAperto(true); };
+  const chiudi = () => { setForm({}); setAperto(false); };
   const azione = async (path, body) => {
     try { await api(path, body); setErrore(''); await carica(); } catch (x) { setErrore(x.message); }
   };
   const salva = async (e) => {
     e.preventDefault();
-    const d = Object.fromEntries(new FormData(e.currentTarget));
+    const modulo = e.currentTarget, d = Object.fromEntries(new FormData(modulo));
     setAttesa(true); setErrore('');
-    try { await api(form.id ? `${base}/${form.id}` : base, d); setForm(null); await carica(); }
+    try { await api(form.id ? `${base}/${form.id}` : base, d); modulo.reset(); chiudi(); await carica(); }
     catch (x) { setErrore(x.message); }
     setAttesa(false);
   };
@@ -39,16 +40,11 @@ export default function Crono({ cantiere, api }) {
   const mostraOggi = fasi.length && giorno(oggi) >= primo && giorno(oggi) < primo + totale;
 
   return (
-    <div className="card space-y-3">
-      <div className="flex items-center justify-between">
-        <h3 className="font-semibold">Cronoprogramma</h3>
-        <button onClick={() => (form ? setForm(null) : apri({}))} className="text-orange-700 cursor-pointer">{form ? 'Chiudi' : 'Aggiungi fase'}</button>
-      </div>
-      {errore && <p role="alert" className="text-sm text-red-700">{errore}</p>}
-      {form && (
-        <form key={form.id || 'nuova'} onSubmit={salva} className="space-y-3 rounded-xl bg-stone-50 p-3">
-          <input name="nome" placeholder="Nome fase (es. impianto elettrico)" defaultValue={form.nome} maxLength={80} required />
-          <div className="grid grid-cols-2 gap-3">
+    <Colonne>
+      <Pannello etichetta="Aggiungi fase" titolo={form.id ? 'Modifica fase' : 'Nuova fase'} aperto={aperto} onApri={() => apri({})} onChiudi={chiudi}>
+        <form key={form.id || 'nuova'} onSubmit={salva} className="space-y-3">
+          <input name="nome" placeholder="Nome della fase" defaultValue={form.nome} maxLength={80} required />
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-1">
             <label className="min-w-0 text-sm">Inizio<input type="date" name="inizio" defaultValue={form.inizio || oggi} required /></label>
             <label className="min-w-0 text-sm">Fine<input type="date" name="fine" defaultValue={form.fine || oggi} required /></label>
           </div>
@@ -61,8 +57,11 @@ export default function Crono({ cantiere, api }) {
           </label>
           {!contatti.length && <p className="text-sm text-stone-500">Per assegnare una fase, aggiungi prima un contatto al cantiere.</p>}
           <button className="btn w-full" disabled={attesa}>{attesa ? 'Attendi…' : form.id ? 'Salva modifiche' : 'Aggiungi fase'}</button>
+          {form.id && <button type="button" onClick={chiudi} className="azione w-full">Annulla modifica</button>}
         </form>
-      )}
+      </Pannello>
+      <div className="card space-y-3">
+        {errore && <p role="alert" className="text-sm text-red-700">{errore}</p>}
       {!fasi.length && <p className="text-stone-500">Nessuna fase in programma.</p>}
       {!!fasi.length && <p className="flex justify-between text-xs text-stone-500"><span>{breve(fasi[0].inizio)}</span>{mostraOggi ? <span>la linea scura è oggi</span> : null}<span>{breve(new Date((primo + totale - 1) * 864e5).toISOString().slice(0, 10))}</span></p>}
       <ul className="space-y-4">
@@ -90,6 +89,7 @@ export default function Crono({ cantiere, api }) {
           );
         })}
       </ul>
-    </div>
+      </div>
+    </Colonne>
   );
 }
