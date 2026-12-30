@@ -83,6 +83,24 @@ app.use('*', async (c, next) => {
 
 app.get('/io', (c) => c.json({ nome: c.get('utente').nome, admin: amministratore(c, c.get('utente').email) }));
 
+// dalle coordinate alla via, tramite OpenStreetMap (Nominatim)
+app.post('/indirizzo', async (c) => {
+  const b = await c.req.json().catch(() => ({}));
+  const lat = coord(b.lat, 90), lng = coord(b.lng, 180);
+  if (lat === null || lng === null) return c.json({ error: 'Posizione non valida' }, 400);
+  if (await limita(c, 'geo:' + c.get('utente').id)) return c.json({ error: 'Troppe richieste, riprova tra 15 minuti' }, 429);
+  try {
+    const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&lat=${lat}&lon=${lng}`, { headers: { 'User-Agent': 'WorkLess/1.0 (https://workless.day)', 'Accept-Language': 'it' }, signal: AbortSignal.timeout(6000) });
+    const d = await r.json();
+    const a = d.address || {};
+    const via = [a.road || a.pedestrian || a.square, a.house_number].filter(Boolean).join(' ');
+    const citta = a.city || a.town || a.village || a.municipality;
+    const indirizzo = testo(via ? [via, citta].filter(Boolean).join(', ') : d.display_name, 120);
+    if (indirizzo) return c.json({ indirizzo });
+  } catch {}
+  return c.json({ error: 'Indirizzo non trovato' }, 502);
+});
+
 app.use('/inviti/*', async (c, next) => {
   if (!amministratore(c, c.get('utente').email)) return c.json({ error: 'Non autorizzato' }, 403);
   await next();

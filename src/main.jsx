@@ -263,10 +263,10 @@ function Spese({ c, onChange }) {
   );
 }
 
-const SCHEDE = ['Spese', 'Lavori', 'Note', 'File', 'Persone'];
+const SCHEDE = ['Lavori', 'Note', 'Spese', 'File', 'Persone'];
 
 function Dettaglio({ c, onBack, onChange }) {
-  const [scheda, setScheda] = useState('Spese');
+  const [scheda, setScheda] = useState(SCHEDE[0]);
   const [menu, setMenu] = useState(false);
   const destinazione = encodeURIComponent(c.indirizzo || (c.lat != null ? `${c.lat},${c.lng}` : ''));
   const elimina = async () => {
@@ -474,7 +474,18 @@ function Cantieri({ nome, admin, onExit }) {
   useEffect(() => { carica(); }, []);
   const scelto = lista?.find((c) => c.id === id);
   const vai = (p) => { setPagina(p); setId(null); window.scrollTo(0, 0); };
-  const posizione = () => navigator.geolocation.getCurrentPosition((p) => setPos({ lat: p.coords.latitude, lng: p.coords.longitude }), () => alert('Posizione non disponibile: controlla i permessi del browser.'));
+  const [cercoVia, setCercoVia] = useState('');
+  const chiudiNuovo = () => { setNuovo(false); setPos(null); setCercoVia(''); };
+  const posizione = (e) => {
+    const campo = e.currentTarget.form.elements.indirizzo;
+    setCercoVia('Cerco la posizione…');
+    navigator.geolocation.getCurrentPosition(async (p) => {
+      const punto = { lat: p.coords.latitude, lng: p.coords.longitude };
+      setPos(punto);
+      try { campo.value = (await api('/indirizzo', punto)).indirizzo; setCercoVia('Controlla la via: puoi correggerla a mano.'); }
+      catch { campo.value = `${punto.lat.toFixed(6)}, ${punto.lng.toFixed(6)}`; setCercoVia('Via non trovata: ho scritto le coordinate.'); }
+    }, () => setCercoVia('Posizione non disponibile: controlla i permessi del browser.'), { enableHighAccuracy: true, timeout: 15000 });
+  };
   const voci = [['cantieri', 'Cantieri'], ['rubrica', 'Rubrica'], ...(admin ? [['inviti', 'Inviti']] : []), ['profilo', 'Profilo']];
   const trovati = (lista || []).filter((c) => `${c.nome} ${c.indirizzo || ''}`.toLowerCase().includes(cerca.trim().toLowerCase()));
   return (
@@ -498,12 +509,14 @@ function Cantieri({ nome, admin, onExit }) {
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <h2 className="text-2xl font-bold">I tuoi cantieri</h2>
-              <Pannello finestra etichetta="Nuovo cantiere" aperto={nuovo} onApri={() => setNuovo(true)} onChiudi={() => setNuovo(false)}>
-                <Form button="Salva cantiere" onSend={async (d) => { await api('/cantieri', { ...d, ...pos }); setNuovo(false); setPos(null); await carica(); }}>
+              <Pannello finestra etichetta="Nuovo cantiere" aperto={nuovo} onApri={() => setNuovo(true)} onChiudi={chiudiNuovo}>
+                <Form button="Salva cantiere" onSend={async (d) => { await api('/cantieri', { ...d, ...pos }); chiudiNuovo(); await carica(); }}>
                   <input name="nome" placeholder="Nome cantiere" required />
                   <input name="indirizzo" placeholder="Indirizzo" />
                   <input name="budget" inputMode="decimal" placeholder="Budget in €" />
                   <button type="button" onClick={posizione} className="btn2 w-full !py-3">{pos ? 'Posizione acquisita ✓' : 'Usa la mia posizione'}</button>
+                  {cercoVia && <p role="status" className="text-sm text-stone-600">{cercoVia}</p>}
+                  <p className="text-xs text-stone-500">Ricerca della via: © <a className="underline" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a></p>
                 </Form>
               </Pannello>
             </div>
