@@ -109,7 +109,9 @@ function Contatti({ cantiere }) {
     if (domanda && !window.confirm(domanda)) return;
     try { await api(path, body); setErrore(''); await carica(); } catch (x) { setErrore(x.message); }
   };
+  const [cerca, setCerca] = useState('');
   const liberi = rubrica.filter((r) => !lista.some((x) => x.id === r.id));
+  const trovati = liberi.filter((r) => `${r.nome} ${r.ruolo} ${r.telefono}`.toLowerCase().includes(cerca.trim().toLowerCase()));
   return (
     <div className="card space-y-3">
       <div className="flex items-center justify-between"><h3 className="font-semibold">Contatti</h3><button onClick={() => setAperto(!aperto)} className="text-orange-700 cursor-pointer">{aperto ? 'Chiudi' : 'Aggiungi'}</button></div>
@@ -130,8 +132,10 @@ function Contatti({ cantiere }) {
           {!!liberi.length && (
             <div>
               <p className="mb-2 text-sm font-medium">Dalla tua rubrica</p>
-              <ul className="space-y-2">
-                {liberi.map((r) => (
+              <input className="mb-2" type="search" placeholder="Cerca per nome, ruolo o numero" value={cerca} onChange={(e) => setCerca(e.target.value)} />
+              {!trovati.length && <p className="text-sm text-stone-500">Nessun contatto trovato.</p>}
+              <ul className="max-h-72 space-y-2 overflow-y-auto">
+                {trovati.map((r) => (
                   <li key={r.id} className="flex items-center gap-3">
                     <span className="min-w-0 flex-1 truncate">{r.nome} <span className="text-sm text-stone-500">{r.ruolo}</span></span>
                     <button onClick={() => azione(base, { contatto: r.id })} className="text-orange-700 cursor-pointer">Aggiungi</button>
