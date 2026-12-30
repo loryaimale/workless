@@ -287,6 +287,8 @@ function Spese({ c, onChange }) {
 
 const SCHEDE = ['Lavori', 'Note', 'Acquisti', 'Spese', 'File', 'Persone'];
 
+const COLORE = { Lavori: 'text-emerald-700', Note: 'text-teal-700', Acquisti: 'text-orange-700', Spese: 'text-amber-700', File: 'text-sky-700', Persone: 'text-violet-700' };
+
 function Dettaglio({ c, onBack, onChange }) {
   const [scheda, setScheda] = useState(SCHEDE[0]);
   const [menu, setMenu] = useState(false);
@@ -325,13 +327,13 @@ function Dettaglio({ c, onBack, onChange }) {
         <Barra {...c} />
         {c.indirizzo && <p className="mt-2 text-sm text-amber-900">{c.indirizzo}</p>}
       </div>
-      <div role="tablist" className="sticky top-2 z-10 grid grid-cols-3 md:grid-cols-6 gap-1 rounded-2xl border border-stone-200 bg-white p-1">
+      <div role="tablist" aria-label="Sezioni del cantiere" className="grid grid-cols-3 gap-2 md:grid-cols-6">
         {SCHEDE.map((x) => (
-          <button key={x} role="tab" aria-selected={scheda === x} onClick={() => setScheda(x)} className={`cursor-pointer rounded-xl py-2 text-sm font-medium ${scheda === x ? 'bg-amber-500 text-amber-950' : 'text-stone-600 hover:bg-stone-100'}`}>{x}</button>
+          <button key={x} role="tab" aria-selected={scheda === x} onClick={() => setScheda(x)} className={`flex cursor-pointer flex-col items-center gap-1 rounded-2xl border py-3 text-sm font-semibold shadow-sm ${scheda === x ? 'border-amber-500 bg-amber-500 text-amber-950' : 'border-stone-300 bg-white text-stone-700 hover:border-amber-400'}`}>
+            <span className={scheda === x ? '' : COLORE[x]}><Icona nome={x} /></span>{x}
+          </button>
         ))}
       </div>
-      {scheda === 'Acquisti' && <Acquisti cantiere={c.id} api={api} Form={Form} />}
-      {scheda === 'Spese' && <Spese c={c} onChange={onChange} />}
       {scheda === 'Lavori' && <Crono cantiere={c.id} api={api} />}
       {scheda === 'Note' && <Note cantiere={c.id} />}
       {scheda === 'File' && <Allegati cantiere={c.id} />}
