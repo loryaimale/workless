@@ -201,6 +201,24 @@ app.get('/contatti', async (c) => {
   const { results } = await c.env.DB.prepare('SELECT id, nome, ruolo, telefono FROM contatti WHERE utente_id=? ORDER BY nome').bind(c.get('utente').id).all();
   return c.json(results);
 });
+// due numeri sono uguali anche se uno ha +39 e l'altro no
+const chiaveTel = (t) => String(t).replace(/\D/g, '').replace(/^(00)?39(?=\d{9,10}$)/, '');
+app.post('/contatti/importa', async (c) => {
+  const b = await c.req.json().catch(() => ({}));
+  if (!Array.isArray(b.contatti) || !b.contatti.length || b.contatti.length > 20) return c.json({ error: 'Richiesta non valida' }, 400);
+  const utente = c.get('utente').id;
+  const { results } = await c.env.DB.prepare('SELECT telefono FROM contatti WHERE utente_id=?').bind(utente).all();
+  const presenti = new Set(results.map((r) => chiaveTel(r.telefono)));
+  const nuovi = [];
+  for (const k of b.contatti) {
+    const nome = testo(k?.nome, 80), telefono = testo(k?.telefono, 30);
+    if (!nome || !/^\+?[0-9 ().\/-]{5,}$/.test(telefono) || presenti.has(chiaveTel(telefono))) continue;
+    presenti.add(chiaveTel(telefono));
+    nuovi.push(c.env.DB.prepare('INSERT INTO contatti VALUES (?,?,?,?,?)').bind(crypto.randomUUID(), utente, nome, testo(k.ruolo, 60), telefono));
+  }
+  if (nuovi.length) await c.env.DB.batch(nuovi);
+  return c.json({ aggiunti: nuovi.length, saltati: b.contatti.length - nuovi.length });
+});
 app.post('/contatti/elimina', async (c) => {
   const b = await corpo(c);
   await c.env.DB.prepare('DELETE FROM contatti WHERE id=? AND utente_id=?').bind(testo(b.id), c.get('utente').id).run();

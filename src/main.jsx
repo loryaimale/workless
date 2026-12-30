@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
+import { leggiVcard, numero } from './vcard.js';
 
 async function api(path, body) {
   const r = await fetch('/api' + path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : undefined);
@@ -117,7 +118,7 @@ function Contatti({ cantiere }) {
       <ul className="divide-y divide-stone-100">
         {lista.map((k) => (
           <li key={k.id} className="flex flex-wrap items-center gap-2 py-2">
-            <div className="min-w-0 flex-1"><p className="truncate font-medium">{k.nome}</p><p className="text-sm text-stone-500">{k.ruolo || k.telefono}</p></div>
+            <div className="min-w-0 basis-full sm:basis-0 sm:grow"><p className="truncate font-medium">{k.nome}</p><p className="text-sm text-stone-500">{k.ruolo || k.telefono}</p></div>
             <a href={`tel:${k.telefono.replace(/[^0-9+]/g, '')}`} className="btn !py-2 text-sm">Chiama</a>
             <a href={whatsapp(k.telefono)} target="_blank" rel="noreferrer" className="rounded-xl bg-emerald-100 px-3 py-2 text-sm font-semibold text-emerald-900">WhatsApp</a>
             {k.puo && <button onClick={() => azione(base + '/togli', { contatto: k.id })} className="text-sm text-red-700 cursor-pointer">Togli</button>}
@@ -263,7 +264,108 @@ function Inviti({ onBack }) {
   );
 }
 
+const selettore = 'contacts' in navigator && 'ContactsManager' in window;
+
+function Rubrica({ onBack }) {
+  const [lista, setLista] = useState([]);
+  const [cerca, setCerca] = useState('');
+  const [anteprima, setAnteprima] = useState(null);
+  const [scelti, setScelti] = useState(new Set());
+  const [filtro, setFiltro] = useState('');
+  const [messaggio, setMessaggio] = useState('');
+  const [attesa, setAttesa] = useState(false);
+  const carica = () => api('/contatti').then(setLista).catch((x) => setMessaggio(x.message));
+  useEffect(() => { carica(); }, []);
+  const trova = (l, q) => l.filter((k) => `${k.nome} ${k.ruolo || ''} ${k.telefono}`.toLowerCase().includes(q.toLowerCase()));
+
+  const importa = async (contatti) => {
+    setAttesa(true); setMessaggio('');
+    let aggiunti = 0, saltati = 0;
+    try {
+      for (let i = 0; i < contatti.length; i += 20) {
+        const r = await api('/contatti/importa', { contatti: contatti.slice(i, i + 20) });
+        aggiunti += r.aggiunti; saltati += r.saltati;
+      }
+      setMessaggio(`Importati: ${aggiunti}.${saltati ? ` Saltati perché già presenti o non validi: ${saltati}.` : ''}`);
+      setAnteprima(null);
+    } catch (x) { setMessaggio(x.message); }
+    setAttesa(false); carica();
+  };
+  const daTelefono = async () => {
+    try {
+      const presi = await navigator.contacts.select(['name', 'tel'], { multiple: true });
+      const validi = presi.map((p) => ({ nome: p.name?.[0] || numero(p.tel?.[0]), telefono: numero(p.tel?.[0]) })).filter((k) => k.telefono);
+      if (validi.length) await importa(validi);
+    } catch { setMessaggio('Impossibile aprire la rubrica del telefono.'); }
+  };
+  const daFile = async (e) => {
+    const input = e.target, file = input.files[0];
+    if (!file) return;
+    const trovati = leggiVcard(await file.text()).map((k, i) => ({ ...k, i }));
+    input.value = '';
+    if (!trovati.length) return setMessaggio('Nel file non ho trovato contatti con un numero di telefono.');
+    setMessaggio(''); setFiltro('');
+    setScelti(new Set(trovati.length === 1 ? [0] : []));
+    setAnteprima(trovati);
+  };
+  const cambia = (i) => { const s = new Set(scelti); s.has(i) ? s.delete(i) : s.add(i); setScelti(s); };
+  const elimina = async (k) => {
+    if (!window.confirm(`Eliminare «${k.nome}» dalla rubrica e da tutti i cantieri?`)) return;
+    try { await api('/contatti/elimina', { id: k.id }); carica(); } catch (x) { setMessaggio(x.message); }
+  };
+
+  return (
+    <div className="space-y-4">
+      <button onClick={onBack} className="text-orange-700 cursor-pointer">← Torna ai cantieri</button>
+      <h2 className="text-xl font-semibold">Rubrica</h2>
+      <div className="card space-y-3">
+        {selettore && <button onClick={daTelefono} disabled={attesa} className="btn w-full">Importa dal telefono</button>}
+        <label className="block w-full cursor-pointer rounded-xl bg-amber-100 px-4 py-3 text-center font-semibold">Importa da file contatto (.vcf)<input type="file" accept=".vcf,text/vcard,text/x-vcard" hidden onChange={daFile} /></label>
+        {messaggio && <p role="status" className="text-sm text-stone-600">{messaggio}</p>}
+      </div>
+      {anteprima && (
+        <div className="card space-y-3">
+          <p className="font-semibold">Scegli chi importare ({scelti.size} di {anteprima.length})</p>
+          {anteprima.length > 8 && <input placeholder="Cerca nel file" value={filtro} onChange={(e) => setFiltro(e.target.value)} />}
+          <ul className="max-h-72 divide-y divide-stone-100 overflow-y-auto">
+            {trova(anteprima, filtro).map((k) => (
+              <li key={k.i}><label className="flex cursor-pointer items-center gap-3 py-2"><input type="checkbox" className="!h-5 !w-5" checked={scelti.has(k.i)} onChange={() => cambia(k.i)} /><span className="min-w-0 flex-1 truncate">{k.nome}</span><span className="text-sm text-stone-500">{k.telefono}</span></label></li>
+            ))}
+          </ul>
+          <button className="btn w-full" disabled={attesa || !scelti.size} onClick={() => importa(anteprima.filter((k) => scelti.has(k.i)).map(({ nome, telefono }) => ({ nome, telefono })))}>{attesa ? 'Attendi…' : 'Importa selezionati'}</button>
+          <button className="w-full text-sm text-orange-700 cursor-pointer" onClick={() => setAnteprima(null)}>Annulla</button>
+        </div>
+      )}
+      <input placeholder="Cerca per nome, ruolo o numero" value={cerca} onChange={(e) => setCerca(e.target.value)} />
+      <ul className="space-y-2">
+        {!lista.length && <li className="text-stone-500">La rubrica è vuota.</li>}
+        {trova(lista, cerca).map((k) => (
+          <li key={k.id} className="card flex flex-wrap items-center gap-2">
+            <div className="min-w-0 basis-full sm:basis-0 sm:grow"><p className="truncate font-medium">{k.nome}</p><p className="text-sm text-stone-500">{k.ruolo ? `${k.ruolo} · ` : ''}{k.telefono}</p></div>
+            <a href={`tel:${numero(k.telefono)}`} className="btn !py-2 text-sm">Chiama</a>
+            <a href={whatsapp(k.telefono)} target="_blank" rel="noreferrer" className="rounded-xl bg-emerald-100 px-3 py-2 text-sm font-semibold text-emerald-900">WhatsApp</a>
+            <button onClick={() => elimina(k)} className="text-sm text-red-700 cursor-pointer">Elimina</button>
+          </li>
+        ))}
+      </ul>
+      <div className="card">
+        <h3 className="mb-3 font-semibold">Nuovo contatto</h3>
+        <Form button="Salva contatto" onSend={async (d) => {
+          const r = await api('/contatti/importa', { contatti: [d] });
+          if (!r.aggiunti) throw new Error('Numero non valido o già in rubrica');
+          setMessaggio(''); await carica();
+        }}>
+          <input name="nome" placeholder="Nome" required />
+          <input name="ruolo" placeholder="Ruolo (es. elettricista)" />
+          <input name="telefono" type="tel" placeholder="Telefono" required />
+        </Form>
+      </div>
+    </div>
+  );
+}
+
 function Cantieri({ nome, admin, onExit }) {
+  const [rubrica, setRubrica] = useState(false);
   const [inviti, setInviti] = useState(false);
   const [lista, setLista] = useState([]);
   const [id, setId] = useState(null);
@@ -275,8 +377,8 @@ function Cantieri({ nome, admin, onExit }) {
   const posizione = () => navigator.geolocation.getCurrentPosition((p) => setPos({ lat: p.coords.latitude, lng: p.coords.longitude }), () => alert('Posizione non disponibile: controlla i permessi del browser.'));
   return (
     <div className="mx-auto max-w-4xl px-4 py-5 space-y-4">
-      <header className="flex items-center justify-between"><div><p className="text-sm text-stone-500">Ciao {nome}</p><h1 className="text-2xl font-bold text-amber-500">WorkLess</h1></div><div className="flex gap-4">{admin && <button onClick={() => { setInviti(true); setId(null); }} className="text-orange-700 cursor-pointer">Inviti</button>}<button onClick={onExit} className="text-orange-700 cursor-pointer">Esci</button></div></header>
-      {inviti ? <Inviti onBack={() => setInviti(false)} /> : scelto ? <Dettaglio c={scelto} onBack={() => setId(null)} onChange={carica} /> : (
+      <header className="flex items-center justify-between"><div><p className="text-sm text-stone-500">Ciao {nome}</p><h1 className="text-2xl font-bold text-amber-500">WorkLess</h1></div><div className="flex gap-4"><button onClick={() => { setRubrica(true); setInviti(false); setId(null); }} className="text-orange-700 cursor-pointer">Rubrica</button>{admin && <button onClick={() => { setInviti(true); setRubrica(false); setId(null); }} className="text-orange-700 cursor-pointer">Inviti</button>}<button onClick={onExit} className="text-orange-700 cursor-pointer">Esci</button></div></header>
+      {rubrica ? <Rubrica onBack={() => setRubrica(false)} /> : inviti ? <Inviti onBack={() => setInviti(false)} /> : scelto ? <Dettaglio c={scelto} onBack={() => setId(null)} onChange={carica} /> : (
         <>
           <ul className="grid gap-3 md:grid-cols-2">
             {lista.map((c) => (<li key={c.id}><button onClick={() => setId(c.id)} className="card w-full text-left cursor-pointer hover:border-amber-400"><div className="flex justify-between gap-3"><span className="font-semibold">{c.nome}{!c.proprietario && <span className="ml-2 rounded-full bg-emerald-100 px-2 py-0.5 text-xs text-emerald-900">Condiviso</span>}</span><span>{euro(c.speso)}</span></div><p className="text-sm text-stone-500">{c.indirizzo || 'Indirizzo non indicato'}</p><Barra {...c} /></button></li>))}
