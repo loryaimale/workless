@@ -11,6 +11,7 @@ export default function Aziende({ api, Form, LinkInvito }) {
   const [aperto, setAperto] = useState(false);
   const [aggiungi, setAggiungi] = useState(null);
   const [errore, setErrore] = useState('');
+  const [elimina, setElimina] = useState(null);
   const carica = () => api('/aziende/lista').then(setLista).catch((x) => setErrore(x.message));
   useAggiorna(carica);
   const azione = async (path, body, domanda, parola) => {
@@ -54,6 +55,20 @@ export default function Aziende({ api, Form, LinkInvito }) {
                   </Form>
                 ) : <button className="azione" onClick={() => setAggiungi(a.id)}>Aggiungi responsabile</button>}
                 <button className="btn2 w-full !py-3" onClick={() => azione(`/aziende/${a.id}/stato`, { attiva: !a.attiva }, a.attiva ? `Sospendere «${a.nome}»? Nessuno di loro potrà entrare finché non la riattivi. I dati restano.` : '', 'Sospendi')}>{a.attiva ? 'Sospendi' : 'Riattiva'}</button>
+                {a.attiva ? <p className="text-xs text-stone-500">Per eliminarla per sempre, prima sospendila.</p>
+                  : elimina !== a.id ? <button className="pericolo" onClick={() => setElimina(a.id)}>Elimina definitivamente</button>
+                  : (
+                    <div className="space-y-2 rounded-xl border border-red-300 bg-red-50 p-3" data-occupato>
+                      <p className="text-sm text-red-900">Si cancellano per sempre cantieri, clienti, preventivi, file e account di questa azienda. Non si può annullare. Per confermare scrivi: <strong className="break-words">{a.nome.trim() || 'ELIMINA'}</strong></p>
+                      <Form button="Elimina per sempre" onSend={async (d) => {
+                        if (!(await conferma(`Eliminare per sempre «${a.nome}» con tutti i suoi dati?`))) return;
+                        await api(`/aziende/${a.id}/elimina`, d); setElimina(null); await carica();
+                      }}>
+                        <input name="nome" placeholder="Nome dell’azienda" aria-label="Nome da confermare" autoComplete="off" required />
+                      </Form>
+                      <button className="azione" onClick={() => setElimina(null)}>Annulla</button>
+                    </div>
+                  )}
               </li>
             ))}
           </ul>

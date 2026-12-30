@@ -202,6 +202,42 @@ app.post('/aziende/:id/stato', async (c) => {
   if (!attiva) await c.env.DB.prepare('DELETE FROM sessioni WHERE utente_id IN (SELECT u.id FROM utenti u JOIN inviti i ON i.email=u.email WHERE i.azienda_id=?)').bind(a.id).run();
   return c.json({ ok: true });
 });
+// eliminazione definitiva: solo da sospesa e riscrivendone il nome
+app.post('/aziende/:id/elimina', async (c) => {
+  const a = await altraAzienda(c);
+  if (!a) return c.json({ error: 'Azienda non trovata' }, 404);
+  if (a.attiva) return c.json({ error: 'Prima sospendi l’azienda' }, 409);
+  const nome = testo((await c.req.json().catch(() => ({}))).nome, 120);
+  if (nome !== (a.nome.trim() || 'ELIMINA')) return c.json({ error: 'Il nome scritto non corrisponde' }, 400);
+  const db = c.env.DB, di = (sql) => db.prepare(sql).bind(a.id);
+  const CANTIERI = '(SELECT id FROM cantieri WHERE azienda_id=?1)', CLIENTI = '(SELECT id FROM clienti WHERE azienda_id=?1)';
+  const { results: file } = await di(`SELECT id FROM allegati WHERE cantiere_id IN ${CANTIERI} UNION ALL SELECT id FROM clienti_file WHERE cliente_id IN ${CLIENTI}`).all();
+  // account da togliere: chi è invitato o ha inserito qualcosa in questa azienda
+  // una condizione per tabella (D1 non accetta lunghe catene di UNION)
+  const autori = [['cantieri.utente_id', 'azienda_id=?1'], ['contatti.utente_id', 'azienda_id=?1'], ['clienti.autore_id', 'azienda_id=?1'], ['preventivi.autore_id', 'azienda_id=?1'],
+    ...['spese', 'note', 'allegati', 'acquisti', 'fasi'].map((t) => [`${t}.autore_id`, `cantiere_id IN ${CANTIERI}`])]
+    .map(([x, dove]) => { const [t, col] = x.split('.'); return `OR id IN (SELECT ${col} FROM ${t} WHERE ${dove} AND ${col} IS NOT NULL)`; }).join(' ');
+  const { results: persone } = await di(`SELECT id, email FROM utenti WHERE email IN (SELECT email FROM inviti WHERE azienda_id=?1) ${autori}`).all();
+  const chiavi = [...file.map((f) => f.id), ...(a.logo ? [a.logo] : [])];
+  for (let i = 0; i < chiavi.length; i += 1000) await c.env.FILE.delete(chiavi.slice(i, i + 1000));
+  const ids = JSON.stringify(persone.filter((p) => !amministratore(c, p.email)).map((p) => p.id));
+  const SCELTI = '(SELECT value FROM json_each(?1))';
+  // chi ha ancora un invito o dei dati altrove tiene il suo account
+  const altrove = ['cantieri.utente_id', 'contatti.utente_id', 'clienti.autore_id', 'preventivi.autore_id', 'spese.autore_id', 'note.autore_id', 'allegati.autore_id', 'acquisti.autore_id', 'fasi.autore_id']
+    .map((x) => { const [t, col] = x.split('.'); return `AND NOT EXISTS (SELECT 1 FROM ${t} WHERE ${t}.${col}=utenti.id)`; }).join(' ');
+  // tutto in un colpo: o si elimina ogni cosa o niente
+  await db.batch([
+    ...['allegati', 'spese', 'acquisti', 'note', 'fasi', 'membri', 'cantiere_contatti'].map((t) => di(`DELETE FROM ${t} WHERE cantiere_id IN ${CANTIERI}`)),
+    di('DELETE FROM cantieri WHERE azienda_id=?'),
+    di(`DELETE FROM clienti_file WHERE cliente_id IN ${CLIENTI}`),
+    ...['clienti', 'preventivi', 'contatori', 'voci', 'prodotti', 'proposte', 'contatti', 'inviti'].map((t) => di(`DELETE FROM ${t} WHERE azienda_id=?`)),
+    db.prepare(`DELETE FROM sessioni WHERE utente_id IN ${SCELTI}`).bind(ids),
+    db.prepare(`DELETE FROM utenti WHERE id IN ${SCELTI} ${altrove}`).bind(ids),
+    db.prepare(`DELETE FROM messaggi WHERE autore_id IN ${SCELTI} AND autore_id NOT IN (SELECT id FROM utenti)`).bind(ids),
+    di('DELETE FROM aziende WHERE id=?'),
+  ]);
+  return c.json({ ok: true });
+});
 app.post('/aziende/:id/responsabile', async (c) => {
   const a = await altraAzienda(c), email = testo((await c.req.json().catch(() => ({}))).email).toLowerCase();
   if (!a) return c.json({ error: 'Azienda non trovata' }, 404);
