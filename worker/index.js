@@ -150,8 +150,8 @@ app.post('/esci', async (c) => {
 // "proprietario" = gestisce il cantiere (voci e squadra): admin, amministrazione e chi l'ha creato
 const ACCESSO = '(c.utente_id=?1 OR EXISTS (SELECT 1 FROM membri m WHERE m.cantiere_id=c.id AND m.email=?2))';
 const chi = (c) => { const r = c.get('ruolo'); return { controlla: r === 'admin' || r === 'amministrazione' ? 1 : 0, tutti: r === 'operaio' ? 0 : 1 }; };
-// un intero cantiere lo elimina solo l'admin, oppure chi l'ha creato (mai l'amministrazione)
-const eliminabile = (c, k) => c.get('ruolo') === 'admin' || (!!k.creato && c.get('ruolo') !== 'amministrazione');
+// un intero cantiere lo elimina solo l'admin
+const eliminabile = (c) => c.get('ruolo') === 'admin';
 const GESTISCE = '(?4 OR c.utente_id=?1) proprietario, c.utente_id=?1 creato';
 const parametri = (c, id) => { const r = chi(c); return [c.get('utente').id, c.get('utente').email, id, r.controlla, r.tutti]; };
 const mio = (c) => c.env.DB.prepare(`SELECT c.*, ${GESTISCE} FROM cantieri c WHERE c.id=?3 AND (?5 OR ${ACCESSO})`).bind(...parametri(c, c.req.param('id'))).first();
@@ -159,10 +159,9 @@ const puo = (c, k, autore) => !!k.proprietario || autore === c.get('utente').id;
 
 app.get('/cantieri', async (c) => {
   const { results } = await c.env.DB.prepare(`SELECT c.*, ${GESTISCE}, (SELECT nome FROM utenti WHERE id=c.utente_id) capo, COALESCE(SUM(s.importo),0) speso FROM cantieri c LEFT JOIN spese s ON s.cantiere_id=c.id WHERE ?3 IS NULL AND (?5 OR ${ACCESSO}) GROUP BY c.id ORDER BY c.nome`).bind(...parametri(c, null)).all();
-  return c.json(results.map((k) => ({ ...k, elimina: eliminabile(c, k) })));
+  return c.json(results.map((k) => ({ ...k, elimina: eliminabile(c) })));
 });
 app.post('/cantieri', async (c) => {
-  if (c.get('ruolo') === 'operaio') return c.json({ error: 'I nuovi cantieri li crea l’ufficio' }, 403);
   const b = await c.req.json().catch(() => ({}));
   const nome = testo(b.nome, 80), budget = centesimi(b.budget);
   if (!nome || budget === null) return c.json({ error: 'Controlla nome e budget' }, 400);
@@ -171,7 +170,7 @@ app.post('/cantieri', async (c) => {
 });
 app.post('/cantieri/:id/elimina', async (c) => {
   const k = await mio(c);
-  if (!k || !eliminabile(c, k)) return c.json({ error: 'Cantiere non trovato' }, 404);
+  if (!k || !eliminabile(c)) return c.json({ error: 'Cantiere non trovato' }, 404);
   const id = c.req.param('id');
   const { results } = await c.env.DB.prepare('SELECT id FROM allegati WHERE cantiere_id=?').bind(id).all();
   for (let i = 0; i < results.length; i += 1000) await c.env.FILE.delete(results.slice(i, i + 1000).map((f) => f.id));

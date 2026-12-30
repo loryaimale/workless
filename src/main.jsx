@@ -509,7 +509,6 @@ function Rubrica() {
 }
 
 function Cantieri({ nome, admin, ruolo, onExit }) {
-  const crea = ruolo !== 'operaio';
   const [pagina, setPagina] = useState(() => ricordato('pagina', 'cantieri'));
   const [lista, setLista] = useState(null);
   const [id, setId] = useState(() => ricordato('cantiere', null));
@@ -561,7 +560,7 @@ function Cantieri({ nome, admin, ruolo, onExit }) {
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <h2 className="text-2xl font-bold">{ruolo === 'operaio' ? 'I tuoi cantieri' : 'Cantieri'}</h2>
-              {crea && <Pannello finestra etichetta="Nuovo cantiere" aperto={nuovo} onApri={() => setNuovo(true)} onChiudi={chiudiNuovo}>
+              <Pannello finestra etichetta="Nuovo cantiere" aperto={nuovo} onApri={() => setNuovo(true)} onChiudi={chiudiNuovo}>
                 <Form button="Salva cantiere" onSend={async (d) => { await api('/cantieri', { ...d, ...pos }); chiudiNuovo(); await carica(); }}>
                   <input name="nome" placeholder="Nome cantiere" required />
                   <input name="indirizzo" placeholder="Indirizzo" />
@@ -570,7 +569,7 @@ function Cantieri({ nome, admin, ruolo, onExit }) {
                   {cercoVia && <p role="status" className="text-sm text-stone-600">{cercoVia}</p>}
                   <p className="text-xs text-stone-500">Ricerca della via: © <a className="underline" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a></p>
                 </Form>
-              </Pannello>}
+              </Pannello>
             </div>
             {!!lista?.length && <input type="search" placeholder="Cerca cantiere" aria-label="Cerca cantiere" value={cerca} onChange={(e) => setCerca(e.target.value)} />}
             <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
@@ -585,7 +584,7 @@ function Cantieri({ nome, admin, ruolo, onExit }) {
                 </li>
               ))}
             </ul>
-            {lista && !lista.length && <p className="vuoto">{crea ? 'Nessun cantiere: creane uno.' : 'Nessun cantiere assegnato.'}</p>}
+            {lista && !lista.length && <p className="vuoto">Nessun cantiere: creane uno.</p>}
             {!!lista?.length && !trovati.length && <p className="vuoto">Nessun cantiere trovato.</p>}
           </div>
         ))}
