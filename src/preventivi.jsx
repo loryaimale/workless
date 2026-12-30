@@ -185,12 +185,31 @@ function Scheda({ p, api, azienda, apri, ricarica, onBack, onModifica, apriCanti
     try { await lavoro(); } catch (x) { setErrore(x.message); }
     setAttesa(false);
   };
-  const stampa = () => {
-    // il titolo della pagina diventa il nome del file PDF
-    const prima = document.title;
-    document.title = `Preventivo ${p.numero}-${p.anno} ${p.cliente_nome}`;
-    window.addEventListener('afterprint', () => { document.title = prima; }, { once: true });
-    window.print();
+  // libreria e logo si preparano prima: al tocco il PDF è pronto subito (l'iPhone lo richiede per "Condividi")
+  const [pronto, setPronto] = useState(null);
+  useEffect(() => {
+    let attivo = true;
+    Promise.all([import('jspdf'), import('./pdf.js'), azienda.logo ? caricaLogo(`/api/azienda/logo?v=${azienda.logo}`) : null])
+      .then(([{ jsPDF }, m, logo]) => attivo && setPronto({ jsPDF, m, logo }))
+      .catch(() => attivo && setErrore('Non riesco a preparare il PDF: ricarica la pagina.'));
+    return () => { attivo = false; };
+  }, [azienda.logo]);
+  async function caricaLogo(url) { return (await import('./pdf.js')).caricaLogo(url); }
+  const pdf = async () => {
+    setErrore('');
+    try {
+      const nome = pronto.m.nomeFile(p);
+      const file = new File([pronto.m.creaPdf(pronto.jsPDF, p, azienda, pronto.logo)], nome, { type: 'application/pdf' });
+      // sul telefono si apre "Condividi"; sul computer il file si scarica
+      if (window.matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: [file] })) {
+        try { await navigator.share({ files: [file] }); return; }
+        catch (x) { if (x.name === 'AbortError') return; }
+      }
+      const url = URL.createObjectURL(file);
+      const link = Object.assign(document.createElement('a'), { href: url, download: nome });
+      document.body.append(link); link.click(); link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch { setErrore('Non riesco a creare il PDF. Riprova.'); }
   };
   return (
     <div className="space-y-4">
@@ -201,7 +220,7 @@ function Scheda({ p, api, azienda, apri, ricarica, onBack, onModifica, apriCanti
           <select aria-label="Stato del preventivo" className="!w-auto !py-1" value={p.stato} onChange={(e) => fai(async () => { await api(`/preventivi/${p.id}/stato`, { stato: e.target.value }); await ricarica(); })}>{STATI.map((s) => <option key={s}>{s}</option>)}</select>
         </div>
         <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
-          <button onClick={stampa} className="btn">Salva come PDF</button>
+          <button onClick={pdf} disabled={!pronto} className="btn">{pronto ? 'Scarica PDF' : 'Preparo…'}</button>
           <button onClick={onModifica} className="btn2 !py-3">Modifica</button>
           <button disabled={attesa} onClick={() => fai(async () => { const r = await api(`/preventivi/${p.id}/duplica`, {}); await ricarica(); apri(r.id); })} className="btn2 !py-3">Duplica</button>
           {p.cantiere_id
