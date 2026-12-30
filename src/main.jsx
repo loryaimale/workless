@@ -336,6 +336,8 @@ function Dettaglio({ c, onBack, onChange }) {
       </div>
       {scheda === 'Lavori' && <Crono cantiere={c.id} api={api} />}
       {scheda === 'Note' && <Note cantiere={c.id} />}
+      {scheda === 'Acquisti' && <Acquisti cantiere={c.id} api={api} Form={Form} />}
+      {scheda === 'Spese' && <Spese c={c} onChange={onChange} />}
       {scheda === 'File' && <Allegati cantiere={c.id} />}
       {scheda === 'Persone' && (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 lg:items-start">
