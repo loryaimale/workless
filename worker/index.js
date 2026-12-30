@@ -404,12 +404,12 @@ const soloAdmin = async (c, next) => {
   await next();
 };
 const nuovoProdotto = (c, nome, unita) => [
-  c.env.DB.prepare('INSERT OR IGNORE INTO prodotti VALUES (?,?,?)').bind(crypto.randomUUID(), nome, unita),
+  c.env.DB.prepare('INSERT OR IGNORE INTO prodotti (id,nome,unita,posizione) SELECT ?,?,?,COALESCE(MAX(posizione),0)+1 FROM prodotti').bind(crypto.randomUUID(), nome, unita),
   c.env.DB.prepare('DELETE FROM proposte WHERE nome=?').bind(nome),
 ];
 
 app.get('/prodotti', async (c) => {
-  const { results } = await c.env.DB.prepare('SELECT id, nome, unita FROM prodotti ORDER BY nome').all();
+  const { results } = await c.env.DB.prepare('SELECT id, nome, unita FROM prodotti ORDER BY posizione, nome').all();
   return c.json(results);
 });
 app.post('/prodotti', soloAdmin, async (c) => {
@@ -421,6 +421,15 @@ app.post('/prodotti', soloAdmin, async (c) => {
 });
 app.post('/prodotti/:id/elimina', soloAdmin, async (c) => {
   await c.env.DB.prepare('DELETE FROM prodotti WHERE id=?').bind(c.req.param('id')).run();
+  return c.json({ ok: true });
+});
+app.post('/prodotti/:id/sposta', soloAdmin, async (c) => {
+  const verso = (await corpo(c)).verso === -1 ? -1 : 1;
+  const { results } = await c.env.DB.prepare('SELECT id FROM prodotti ORDER BY posizione, nome').all();
+  const ids = results.map((r) => r.id), da = ids.indexOf(c.req.param('id')), a = da + verso;
+  if (da < 0 || a < 0 || a >= ids.length) return c.json({ ok: true });
+  [ids[da], ids[a]] = [ids[a], ids[da]];
+  await c.env.DB.batch(ids.map((id, i) => c.env.DB.prepare('UPDATE prodotti SET posizione=? WHERE id=?').bind(i + 1, id)));
   return c.json({ ok: true });
 });
 app.get('/proposte', soloAdmin, async (c) => {
@@ -440,9 +449,8 @@ app.post('/proposte/:id/ignora', soloAdmin, async (c) => {
 app.get('/cantieri/:id/acquisti', async (c) => {
   const k = await mio(c);
   if (!k) return c.json({ error: 'Cantiere non trovato' }, 404);
-  const { results } = await c.env.DB.prepare('SELECT a.id, a.nome, a.quantita, a.unita, a.comprato, a.autore_id, u.nome autore FROM acquisti a LEFT JOIN utenti u ON u.id=a.autore_id WHERE a.cantiere_id=? ORDER BY a.posizione, a.data').bind(k.id).all();
-  const ordina = amministratore(c, c.get('utente').email);
-  return c.json(results.map((v) => ({ ...v, puo: puo(c, k, v.autore_id), ordina })));
+  const { results } = await c.env.DB.prepare('SELECT a.id, a.nome, a.quantita, a.unita, a.comprato, a.autore_id, u.nome autore FROM acquisti a LEFT JOIN utenti u ON u.id=a.autore_id WHERE a.cantiere_id=? ORDER BY a.data DESC').bind(k.id).all();
+  return c.json(results.map((v) => ({ ...v, puo: puo(c, k, v.autore_id) })));
 });
 app.post('/cantieri/:id/acquisti', async (c) => {
   const k = await mio(c);
@@ -453,22 +461,10 @@ app.post('/cantieri/:id/acquisti', async (c) => {
   if (!nome || !(quantita > 0 && quantita <= 1e6) || !UNITA.includes(b.unita)) return c.json({ error: 'Controlla prodotto e quantità' }, 400);
   const noto = await c.env.DB.prepare('SELECT nome FROM prodotti WHERE nome=?').bind(nome).first();
   if (noto) nome = noto.nome;
-  const comandi = [c.env.DB.prepare('INSERT INTO acquisti (id,cantiere_id,nome,quantita,unita,data,autore_id,posizione) VALUES (?1,?2,?3,?4,?5,?6,?7,?6)').bind(crypto.randomUUID(), k.id, nome, quantita, b.unita, Date.now(), utente.id)];
+  const comandi = [c.env.DB.prepare('INSERT INTO acquisti (id,cantiere_id,nome,quantita,unita,data,autore_id) VALUES (?,?,?,?,?,?,?)').bind(crypto.randomUUID(), k.id, nome, quantita, b.unita, Date.now(), utente.id)];
   // voce fuori catalogo scritta da un operatore: arriva all'amministratore come proposta
   if (!noto && !amministratore(c, utente.email)) comandi.push(c.env.DB.prepare('INSERT OR IGNORE INTO proposte VALUES (?,?,?,?,?)').bind(crypto.randomUUID(), nome, b.unita, utente.id, Date.now()));
   await c.env.DB.batch(comandi);
-  return c.json({ ok: true });
-});
-// l'ordine delle voci da comprare lo decide solo l'amministratore
-app.post('/cantieri/:id/acquisti/:voce/sposta', soloAdmin, async (c) => {
-  const k = await mio(c);
-  if (!k) return c.json({ error: 'Cantiere non trovato' }, 404);
-  const verso = (await corpo(c)).verso === -1 ? -1 : 1;
-  const { results } = await c.env.DB.prepare('SELECT id FROM acquisti WHERE cantiere_id=? AND comprato=0 ORDER BY posizione, data').bind(k.id).all();
-  const ids = results.map((r) => r.id), da = ids.indexOf(c.req.param('voce')), a = da + verso;
-  if (da < 0 || a < 0 || a >= ids.length) return c.json({ ok: true });
-  [ids[da], ids[a]] = [ids[a], ids[da]];
-  await c.env.DB.batch(ids.map((id, i) => c.env.DB.prepare('UPDATE acquisti SET posizione=? WHERE id=?').bind(i + 1, id)));
   return c.json({ ok: true });
 });
 // la spunta può metterla chiunque lavori al cantiere
