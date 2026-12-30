@@ -188,6 +188,38 @@ function Squadra({ cantiere }) {
   );
 }
 
+function Note({ cantiere }) {
+  const [note, setNote] = useState([]);
+  const [errore, setErrore] = useState('');
+  const base = `/cantieri/${cantiere}/note`;
+  const carica = () => api(base).then(setNote).catch((x) => setErrore(x.message));
+  useEffect(() => { carica(); }, [cantiere]);
+  const elimina = async (id) => {
+    if (!window.confirm('Eliminare questa nota?')) return;
+    try { await api(`${base}/${id}/elimina`, {}); setErrore(''); await carica(); } catch (x) { setErrore(x.message); }
+  };
+  return (
+    <div className="card space-y-3">
+      <h3 className="font-semibold">Note</h3>
+      <Form button="Salva nota" onSend={async (d) => { await api(base, d); await carica(); }}>
+        <textarea name="testo" rows={3} maxLength={1000} placeholder="Scrivi qui una nota…" aria-label="Nuova nota" className="w-full rounded-xl border border-stone-300 bg-white px-3 py-3 text-base" required />
+      </Form>
+      {errore && <p role="alert" className="text-sm text-red-700">{errore}</p>}
+      <ul className="divide-y divide-stone-100">
+        {note.map((n) => (
+          <li key={n.id} className="py-2">
+            <p className="whitespace-pre-wrap break-words">{n.testo}</p>
+            <div className="flex justify-between gap-3 text-sm text-stone-500">
+              <span>{n.autore} · {new Date(n.data).toLocaleString('it-IT', { dateStyle: 'short', timeStyle: 'short' })}</span>
+              {n.puo && <button onClick={() => elimina(n.id)} className="text-red-700 cursor-pointer">Elimina</button>}
+            </div>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function Dettaglio({ c, onBack, onChange }) {
   const [spese, setSpese] = useState([]);
   const carica = () => api(`/cantieri/${c.id}/spese`).then(setSpese).catch(() => {});
@@ -229,6 +261,7 @@ function Dettaglio({ c, onBack, onChange }) {
       </div>
       {!!c.proprietario && <Squadra cantiere={c.id} />}
       {!c.proprietario && <p className="text-sm text-stone-500">Cantiere condiviso con te da {c.capo}.</p>}
+      <Note cantiere={c.id} />
       <Crono cantiere={c.id} api={api} />
       <Contatti cantiere={c.id} />
       <Allegati cantiere={c.id} />

@@ -332,5 +332,26 @@ app.post('/cantieri/:id/fasi/:fase/elimina', async (c) => {
   return c.json({ ok: true });
 });
 
+app.get('/cantieri/:id/note', async (c) => {
+  const k = await mio(c);
+  if (!k) return c.json({ error: 'Cantiere non trovato' }, 404);
+  const { results } = await c.env.DB.prepare('SELECT n.id, n.testo, n.data, n.autore_id, u.nome autore FROM note n LEFT JOIN utenti u ON u.id=n.autore_id WHERE n.cantiere_id=? ORDER BY n.data DESC').bind(k.id).all();
+  return c.json(results.map((n) => ({ ...n, puo: puo(c, k, n.autore_id) })));
+});
+app.post('/cantieri/:id/note', async (c) => {
+  const k = await mio(c);
+  if (!k) return c.json({ error: 'Cantiere non trovato' }, 404);
+  const scritto = testo((await corpo(c)).testo, 1000);
+  if (!scritto) return c.json({ error: 'Scrivi qualcosa nella nota' }, 400);
+  await c.env.DB.prepare('INSERT INTO note VALUES (?,?,?,?,?)').bind(crypto.randomUUID(), k.id, scritto, Date.now(), c.get('utente').id).run();
+  return c.json({ ok: true });
+});
+app.post('/cantieri/:id/note/:nota/elimina', async (c) => {
+  const k = await mio(c);
+  if (!k) return c.json({ error: 'Cantiere non trovato' }, 404);
+  await c.env.DB.prepare('DELETE FROM note WHERE id=?1 AND cantiere_id=?2 AND (?3 OR autore_id=?4)').bind(c.req.param('nota'), k.id, k.proprietario, c.get('utente').id).run();
+  return c.json({ ok: true });
+});
+
 app.onError((e, c) => { console.error(e); return c.json({ error: 'Errore del server' }, 500); });
 export default app;
