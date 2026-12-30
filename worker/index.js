@@ -44,6 +44,9 @@ async function limita(c, chiave) {
 }
 // può usare l'app l'amministratore oppure chi è ancora nell'elenco degli inviti
 const autorizzato = async (c, email) => amministratore(c, email) || !!(await c.env.DB.prepare('SELECT 1 x FROM inviti WHERE email=?').bind(email).first());
+const RUOLI = ['operaio', 'ufficio', 'amministrazione'];
+// null se la persona non può entrare
+const ruoloDi = async (c, email) => amministratore(c, email) ? 'admin' : (await c.env.DB.prepare('SELECT ruolo FROM inviti WHERE email=?').bind(email).first())?.ruolo || null;
 // crea l'invito; a chi non ha un account serve il codice contenuto nel link
 const invita = (c, email) => c.env.DB.prepare('INSERT OR IGNORE INTO inviti (email,data,codice) VALUES (?1,?2,CASE WHEN EXISTS (SELECT 1 FROM utenti WHERE email=?1) THEN NULL ELSE ?3 END)').bind(email, Date.now(), rnd(16)).run();
 async function apriSessione(c, utenteId) {
@@ -81,12 +84,13 @@ app.post('/accedi', async (c) => {
 app.use('*', async (c, next) => {
   const token = getCookie(c, 'sessione');
   const u = token && await c.env.DB.prepare('SELECT u.id, u.nome, u.email FROM sessioni s JOIN utenti u ON u.id=s.utente_id WHERE s.token=? AND s.scade>?').bind(await sha(token), Date.now()).first();
-  if (!u || !(await autorizzato(c, u.email))) return c.json({ error: 'Accedi per continuare' }, 401);
+  const ruolo = u && await ruoloDi(c, u.email);
+  if (!ruolo) return c.json({ error: 'Accedi per continuare' }, 401);
   c.set('utente', u);
+  c.set('ruolo', ruolo);
   await next();
 });
-
-app.get('/io', (c) => c.json({ nome: c.get('utente').nome, admin: amministratore(c, c.get('utente').email) }));
+app.get('/io', (c) => c.json({ nome: c.get('utente').nome, admin: c.get('ruolo') === 'admin', ruolo: c.get('ruolo') }));
 
 // dalle coordinate alla via, tramite OpenStreetMap (Nominatim)
 app.post('/indirizzo', async (c) => {
@@ -111,13 +115,21 @@ app.use('/inviti/*', async (c, next) => {
   await next();
 });
 app.get('/inviti/lista', async (c) => {
-  const { results } = await c.env.DB.prepare('SELECT i.email, i.codice, u.id IS NOT NULL iscritto FROM inviti i LEFT JOIN utenti u ON u.email=i.email ORDER BY i.email').all();
+  const { results } = await c.env.DB.prepare('SELECT i.email, i.codice, i.ruolo, u.id IS NOT NULL iscritto FROM inviti i LEFT JOIN utenti u ON u.email=i.email ORDER BY i.email').all();
   return c.json(results.filter((i) => !amministratore(c, i.email)));
 });
 app.post('/inviti/aggiungi', async (c) => {
-  const email = testo((await c.req.json().catch(() => ({}))).email).toLowerCase();
+  const b = await c.req.json().catch(() => ({}));
+  const email = testo(b.email).toLowerCase();
   if (!/^\S+@\S+\.\S+$/.test(email)) return c.json({ error: 'Email non valida' }, 400);
   await invita(c, email);
+  if (RUOLI.includes(b.ruolo)) await c.env.DB.prepare('UPDATE inviti SET ruolo=? WHERE email=?').bind(b.ruolo, email).run();
+  return c.json({ ok: true });
+});
+app.post('/inviti/ruolo', async (c) => {
+  const b = await c.req.json().catch(() => ({}));
+  if (!RUOLI.includes(b.ruolo)) return c.json({ error: 'Ruolo non valido' }, 400);
+  await c.env.DB.prepare('UPDATE inviti SET ruolo=? WHERE email=?').bind(b.ruolo, testo(b.email).toLowerCase()).run();
   return c.json({ ok: true });
 });
 app.post('/inviti/elimina', async (c) => {
@@ -134,16 +146,23 @@ app.post('/esci', async (c) => {
   return c.json({ ok: true });
 });
 
-// accesso: proprietario oppure email presente nella squadra
+// accesso: operaio solo ai cantieri suoi o di squadra; gli altri ruoli a tutti.
+// "proprietario" = gestisce il cantiere (voci e squadra): admin, amministrazione e chi l'ha creato
 const ACCESSO = '(c.utente_id=?1 OR EXISTS (SELECT 1 FROM membri m WHERE m.cantiere_id=c.id AND m.email=?2))';
-const mio = (c) => c.env.DB.prepare(`SELECT c.*, c.utente_id=?1 proprietario FROM cantieri c WHERE c.id=?3 AND ${ACCESSO}`).bind(c.get('utente').id, c.get('utente').email, c.req.param('id')).first();
+const chi = (c) => { const r = c.get('ruolo'); return { controlla: r === 'admin' || r === 'amministrazione' ? 1 : 0, tutti: r === 'operaio' ? 0 : 1 }; };
+// un intero cantiere lo elimina solo l'admin, oppure chi l'ha creato (mai l'amministrazione)
+const eliminabile = (c, k) => c.get('ruolo') === 'admin' || (!!k.creato && c.get('ruolo') !== 'amministrazione');
+const GESTISCE = '(?4 OR c.utente_id=?1) proprietario, c.utente_id=?1 creato';
+const parametri = (c, id) => { const r = chi(c); return [c.get('utente').id, c.get('utente').email, id, r.controlla, r.tutti]; };
+const mio = (c) => c.env.DB.prepare(`SELECT c.*, ${GESTISCE} FROM cantieri c WHERE c.id=?3 AND (?5 OR ${ACCESSO})`).bind(...parametri(c, c.req.param('id'))).first();
 const puo = (c, k, autore) => !!k.proprietario || autore === c.get('utente').id;
 
 app.get('/cantieri', async (c) => {
-  const { results } = await c.env.DB.prepare(`SELECT c.*, c.utente_id=?1 proprietario, (SELECT nome FROM utenti WHERE id=c.utente_id) capo, COALESCE(SUM(s.importo),0) speso FROM cantieri c LEFT JOIN spese s ON s.cantiere_id=c.id WHERE ${ACCESSO} GROUP BY c.id ORDER BY c.nome`).bind(c.get('utente').id, c.get('utente').email).all();
-  return c.json(results);
+  const { results } = await c.env.DB.prepare(`SELECT c.*, ${GESTISCE}, (SELECT nome FROM utenti WHERE id=c.utente_id) capo, COALESCE(SUM(s.importo),0) speso FROM cantieri c LEFT JOIN spese s ON s.cantiere_id=c.id WHERE ?3 IS NULL AND (?5 OR ${ACCESSO}) GROUP BY c.id ORDER BY c.nome`).bind(...parametri(c, null)).all();
+  return c.json(results.map((k) => ({ ...k, elimina: eliminabile(c, k) })));
 });
 app.post('/cantieri', async (c) => {
+  if (c.get('ruolo') === 'operaio') return c.json({ error: 'I nuovi cantieri li crea l’ufficio' }, 403);
   const b = await c.req.json().catch(() => ({}));
   const nome = testo(b.nome, 80), budget = centesimi(b.budget);
   if (!nome || budget === null) return c.json({ error: 'Controlla nome e budget' }, 400);
@@ -151,7 +170,8 @@ app.post('/cantieri', async (c) => {
   return c.json({ ok: true });
 });
 app.post('/cantieri/:id/elimina', async (c) => {
-  if (!(await mio(c))?.proprietario) return c.json({ error: 'Cantiere non trovato' }, 404);
+  const k = await mio(c);
+  if (!k || !eliminabile(c, k)) return c.json({ error: 'Cantiere non trovato' }, 404);
   const id = c.req.param('id');
   const { results } = await c.env.DB.prepare('SELECT id FROM allegati WHERE cantiere_id=?').bind(id).all();
   for (let i = 0; i < results.length; i += 1000) await c.env.FILE.delete(results.slice(i, i + 1000).map((f) => f.id));
@@ -201,7 +221,7 @@ app.post('/cantieri/:id/file', async (c) => {
   await c.env.DB.prepare('INSERT INTO allegati (autore_id,id,cantiere_id,nome,tipo,dimensione,data) VALUES (?,?,?,?,?,?,?)').bind(c.get('utente').id, id, c.req.param('id'), nome, tipo, dati.byteLength, Date.now()).run();
   return c.json({ ok: true });
 });
-const mioFile = (c) => c.env.DB.prepare(`SELECT a.*, c.utente_id=?1 proprietario FROM allegati a JOIN cantieri c ON c.id=a.cantiere_id WHERE a.id=?3 AND ${ACCESSO}`).bind(c.get('utente').id, c.get('utente').email, c.req.param('id')).first();
+const mioFile = (c) => c.env.DB.prepare(`SELECT a.*, ${GESTISCE} FROM allegati a JOIN cantieri c ON c.id=a.cantiere_id WHERE a.id=?3 AND (?5 OR ${ACCESSO})`).bind(...parametri(c, c.req.param('id'))).first();
 app.get('/file/:id', async (c) => {
   const f = await mioFile(c);
   const o = f && await c.env.FILE.get(f.id);
@@ -280,7 +300,8 @@ app.post('/cantieri/:id/contatti/togli', async (c) => {
 });
 
 app.post('/spese/:id/elimina', async (c) => {
-  await c.env.DB.prepare('DELETE FROM spese WHERE id=?1 AND EXISTS (SELECT 1 FROM cantieri c WHERE c.id=spese.cantiere_id AND (c.utente_id=?2 OR (spese.autore_id=?2 AND EXISTS (SELECT 1 FROM membri m WHERE m.cantiere_id=c.id AND m.email=?3)))) ').bind(c.req.param('id'), c.get('utente').id, c.get('utente').email).run();
+  const r = chi(c);
+  await c.env.DB.prepare('DELETE FROM spese WHERE id=?1 AND (?3 OR EXISTS (SELECT 1 FROM cantieri c WHERE c.id=spese.cantiere_id AND (c.utente_id=?2 OR (spese.autore_id=?2 AND (?4 OR EXISTS (SELECT 1 FROM membri m WHERE m.cantiere_id=c.id AND m.email=?5))))))').bind(c.req.param('id'), c.get('utente').id, r.controlla, r.tutti, c.get('utente').email).run();
   return c.json({ ok: true });
 });
 

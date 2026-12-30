@@ -8,6 +8,9 @@ import Acquisti, { Prodotti } from './acquisti.jsx';
 import Aiuto from './aiuto.jsx';
 import { Icona, Pannello, Colonne } from './ui.jsx';
 
+const RUOLI = { operaio: 'Operaio', ufficio: 'Ufficio', amministrazione: 'Amministrazione', admin: 'Admin' };
+const SceltaRuolo = (props) => <select name="ruolo" aria-label="Ruolo" {...props}>{['operaio', 'ufficio', 'amministrazione'].map((r) => <option key={r} value={r}>{RUOLI[r]}</option>)}</select>;
+
 const api = (path, body) => (body ? occupato(() => chiama(path, body)) : chiama(path));
 
 async function chiama(path, body) {
@@ -318,9 +321,9 @@ function Dettaglio({ c, onBack, onChange }) {
               </div>
             )}
           </div>
-          {!c.proprietario && <p className="text-sm text-stone-500">Condiviso con te da {c.capo}</p>}
+          {!c.creato && <p className="text-sm text-stone-500">Creato da {c.capo}</p>}
         </div>
-        {!!c.proprietario && (
+        {!!c.elimina && (
           <div className="relative">
             <button onClick={() => setMenu(!menu)} aria-label="Altre azioni" aria-expanded={menu} className="cursor-pointer rounded-xl px-3 py-1 text-2xl leading-none hover:bg-stone-200">⋯</button>
             {menu && <div className="absolute right-0 z-20 w-48 rounded-xl border border-stone-200 bg-white p-1 shadow-lg"><button onClick={elimina} className="w-full cursor-pointer rounded-lg px-3 py-2 text-left text-red-700 hover:bg-red-50">Elimina cantiere</button></div>}
@@ -373,6 +376,7 @@ function Inviti() {
         <Pannello etichetta="Invita" titolo="Nuovo invito" aperto={aperto} onApri={() => setAperto(true)} onChiudi={() => setAperto(false)}>
           <Form button="Invita" onSend={async (d) => { await api('/inviti/aggiungi', d); await carica(); setAperto(false); }}>
             <input name="email" type="email" placeholder="Email da invitare" required />
+            <SceltaRuolo />
           </Form>
           <p className="mt-3 text-sm text-stone-500">Poi mandale il link che compare accanto al suo nome. Togliendo un invito, la persona non può più entrare.</p>
         </Pannello>
@@ -386,6 +390,7 @@ function Inviti() {
                   <div className="min-w-0"><p className="truncate font-medium">{i.email}</p><p className="text-sm text-stone-500">{i.iscritto ? 'Già registrato' : 'In attesa'}</p></div>
                   <button onClick={() => togli(i.email)} className="pericolo">Togli</button>
                 </div>
+                <label className="flex items-center gap-3 text-sm">Ruolo<SceltaRuolo value={i.ruolo} onChange={async (e) => { try { await api('/inviti/ruolo', { email: i.email, ruolo: e.target.value }); setErrore(''); } catch (x) { setErrore(x.message); } carica(); }} /></label>
                 {!i.iscritto && i.codice && <LinkInvito email={i.email} codice={i.codice} />}
               </li>
             ))}
@@ -502,7 +507,8 @@ function Rubrica() {
   );
 }
 
-function Cantieri({ nome, admin, onExit }) {
+function Cantieri({ nome, admin, ruolo, onExit }) {
+  const crea = ruolo !== 'operaio';
   const [pagina, setPagina] = useState(() => ricordato('pagina', 'cantieri'));
   const [lista, setLista] = useState(null);
   const [id, setId] = useState(() => ricordato('cantiere', null));
@@ -547,14 +553,14 @@ function Cantieri({ nome, admin, onExit }) {
         {pagina === 'profilo' && (
           <div className="max-w-md space-y-4">
             <h2 className="text-2xl font-bold">Profilo</h2>
-            <div className="card space-y-4"><p>Ciao <span className="font-semibold">{nome}</span></p><button onClick={onExit} className="btn2 w-full !py-3">Esci dall’account</button></div>
+            <div className="card space-y-4"><p>Ciao <span className="font-semibold">{nome}</span><span className="block text-sm text-stone-500">Ruolo: {RUOLI[ruolo]}</span></p><button onClick={onExit} className="btn2 w-full !py-3">Esci dall’account</button></div>
           </div>
         )}
         {pagina === 'cantieri' && (scelto ? <Dettaglio key={scelto.id} c={scelto} onBack={() => setId(null)} onChange={carica} /> : (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="text-2xl font-bold">I tuoi cantieri</h2>
-              <Pannello finestra etichetta="Nuovo cantiere" aperto={nuovo} onApri={() => setNuovo(true)} onChiudi={chiudiNuovo}>
+              <h2 className="text-2xl font-bold">{ruolo === 'operaio' ? 'I tuoi cantieri' : 'Cantieri'}</h2>
+              {crea && <Pannello finestra etichetta="Nuovo cantiere" aperto={nuovo} onApri={() => setNuovo(true)} onChiudi={chiudiNuovo}>
                 <Form button="Salva cantiere" onSend={async (d) => { await api('/cantieri', { ...d, ...pos }); chiudiNuovo(); await carica(); }}>
                   <input name="nome" placeholder="Nome cantiere" required />
                   <input name="indirizzo" placeholder="Indirizzo" />
@@ -563,14 +569,14 @@ function Cantieri({ nome, admin, onExit }) {
                   {cercoVia && <p role="status" className="text-sm text-stone-600">{cercoVia}</p>}
                   <p className="text-xs text-stone-500">Ricerca della via: © <a className="underline" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a></p>
                 </Form>
-              </Pannello>
+              </Pannello>}
             </div>
             {!!lista?.length && <input type="search" placeholder="Cerca cantiere" aria-label="Cerca cantiere" value={cerca} onChange={(e) => setCerca(e.target.value)} />}
             <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
               {trovati.map((c) => (
                 <li key={c.id}>
                   <button onClick={() => { setId(c.id); window.scrollTo(0, 0); }} className="card h-full w-full cursor-pointer text-left hover:border-amber-400 hover:shadow-md">
-                    <div className="flex justify-between gap-3"><span className="min-w-0 truncate text-lg font-semibold">{c.nome}</span>{!c.proprietario && <span className="self-center rounded-full bg-emerald-100 px-2 py-0.5 text-xs text-emerald-900">Condiviso</span>}</div>
+                    <div className="flex justify-between gap-3"><span className="min-w-0 truncate text-lg font-semibold">{c.nome}</span>{!c.creato && <span className="max-w-[45%] self-center truncate rounded-full bg-emerald-100 px-2 py-0.5 text-xs text-emerald-900">di {c.capo}</span>}</div>
                     <p className="truncate text-sm text-stone-500">{c.indirizzo || 'Indirizzo non indicato'}</p>
                     <p className="mt-3 font-semibold">{euro(c.speso)} <span className="text-sm font-normal text-stone-500">su {euro(c.budget)}</span></p>
                     <Barra {...c} />
@@ -578,7 +584,7 @@ function Cantieri({ nome, admin, onExit }) {
                 </li>
               ))}
             </ul>
-            {lista && !lista.length && <p className="vuoto">Nessun cantiere: creane uno.</p>}
+            {lista && !lista.length && <p className="vuoto">{crea ? 'Nessun cantiere: creane uno.' : 'Nessun cantiere assegnato.'}</p>}
             {!!lista?.length && !trovati.length && <p className="vuoto">Nessun cantiere trovato.</p>}
           </div>
         ))}
@@ -598,7 +604,9 @@ function App() {
     api('/io').then(setIo).catch(() => setIo(null));
     return () => { window.removeEventListener('uscito', fuori); document.removeEventListener('visibilitychange', controlla); };
   }, []);
+  // il ruolo può cambiare mentre l'app è aperta
+  useAggiorna(() => { api('/io').then(setIo).catch(() => {}); });
   if (io === undefined) return null;
-  return io ? <Cantieri nome={io.nome} admin={io.admin} onExit={async () => { try { await api('/esci', {}); sessionStorage.clear(); setIo(null); } catch (x) { window.alert(x.message); } }} /> : <Accesso onOk={() => api('/io').then(setIo)} />;
+  return io ? <Cantieri nome={io.nome} admin={io.admin} ruolo={io.ruolo} onExit={async () => { try { await api('/esci', {}); sessionStorage.clear(); setIo(null); } catch (x) { window.alert(x.message); } }} /> : <Accesso onOk={() => api('/io').then(setIo)} />;
 }
 createRoot(document.getElementById('root')).render(<App />);
