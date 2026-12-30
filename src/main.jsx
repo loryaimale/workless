@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
 import { leggiVcard, numero } from './vcard.js';
+import Crono from './crono.jsx';
 
 async function api(path, body) {
   const r = await fetch('/api' + path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : undefined);
@@ -228,6 +229,7 @@ function Dettaglio({ c, onBack, onChange }) {
       </div>
       {!!c.proprietario && <Squadra cantiere={c.id} />}
       {!c.proprietario && <p className="text-sm text-stone-500">Cantiere condiviso con te da {c.capo}.</p>}
+      <Crono cantiere={c.id} api={api} />
       <Contatti cantiere={c.id} />
       <Allegati cantiere={c.id} />
       {!!c.proprietario && <button onClick={elimina} className="w-full rounded-xl border border-red-300 py-3 font-medium text-red-700 cursor-pointer">Elimina cantiere</button>}

@@ -279,5 +279,58 @@ app.post('/cantieri/:id/squadra/togli', async (c) => {
   return c.json({ ok: true });
 });
 
+const dataValida = (d) => /^20\d\d-\d\d-\d\d$/.test(d) && !Number.isNaN(Date.parse(d)) && new Date(d).toISOString().startsWith(d);
+// restituisce i campi validati di una fase, oppure un messaggio di errore
+async function campiFase(c, cantiereId, attuale) {
+  const b = await corpo(c);
+  const nome = testo(b.nome, 80), inizio = testo(b.inizio, 10), fine = testo(b.fine, 10), contatto = testo(b.contatto) || null;
+  if (!nome || !dataValida(inizio) || !dataValida(fine)) return { errore: 'Inserisci nome e date' };
+  if (fine < inizio) return { errore: 'La data di fine viene prima dell’inizio' };
+  if (contatto && contatto !== attuale && !(await c.env.DB.prepare('SELECT 1 x FROM cantiere_contatti WHERE cantiere_id=? AND contatto_id=?').bind(cantiereId, contatto).first())) return { errore: 'Il responsabile deve essere un contatto del cantiere' };
+  return { valori: [nome, inizio, fine, contatto] };
+}
+const unaFase = (c, cantiereId) => c.env.DB.prepare('SELECT * FROM fasi WHERE id=? AND cantiere_id=?').bind(c.req.param('fase'), cantiereId).first();
+
+app.get('/cantieri/:id/fasi', async (c) => {
+  const k = await mio(c);
+  if (!k) return c.json({ error: 'Cantiere non trovato' }, 404);
+  const { results } = await c.env.DB.prepare('SELECT f.*, x.nome responsabile FROM fasi f LEFT JOIN contatti x ON x.id=f.contatto_id WHERE f.cantiere_id=? ORDER BY f.inizio, f.fine').bind(k.id).all();
+  return c.json(results.map((f) => ({ ...f, puo: puo(c, k, f.autore_id) })));
+});
+app.post('/cantieri/:id/fasi', async (c) => {
+  const k = await mio(c);
+  if (!k) return c.json({ error: 'Cantiere non trovato' }, 404);
+  const { valori, errore } = await campiFase(c, k.id);
+  if (errore) return c.json({ error: errore }, 400);
+  const [nome, inizio, fine, contatto] = valori;
+  await c.env.DB.prepare('INSERT INTO fasi (id,cantiere_id,nome,inizio,fine,contatto_id,autore_id) VALUES (?,?,?,?,?,?,?)').bind(crypto.randomUUID(), k.id, nome, inizio, fine, contatto, c.get('utente').id).run();
+  return c.json({ ok: true });
+});
+app.post('/cantieri/:id/fasi/:fase', async (c) => {
+  const k = await mio(c);
+  const f = k && await unaFase(c, k.id);
+  if (!f || !puo(c, k, f.autore_id)) return c.json({ error: 'Fase non trovata' }, 404);
+  const { valori, errore } = await campiFase(c, k.id, f.contatto_id);
+  if (errore) return c.json({ error: errore }, 400);
+  await c.env.DB.prepare('UPDATE fasi SET nome=?, inizio=?, fine=?, contatto_id=? WHERE id=?').bind(...valori, f.id).run();
+  return c.json({ ok: true });
+});
+// lo stato può aggiornarlo chiunque nella squadra
+app.post('/cantieri/:id/fasi/:fase/stato', async (c) => {
+  const k = await mio(c);
+  const f = k && await unaFase(c, k.id);
+  const stato = (await corpo(c)).stato;
+  if (!f || !['da fare', 'in corso', 'finita'].includes(stato)) return c.json({ error: 'Fase non trovata' }, 404);
+  await c.env.DB.prepare('UPDATE fasi SET stato=? WHERE id=?').bind(stato, f.id).run();
+  return c.json({ ok: true });
+});
+app.post('/cantieri/:id/fasi/:fase/elimina', async (c) => {
+  const k = await mio(c);
+  const f = k && await unaFase(c, k.id);
+  if (!f || !puo(c, k, f.autore_id)) return c.json({ error: 'Fase non trovata' }, 404);
+  await c.env.DB.prepare('DELETE FROM fasi WHERE id=?').bind(f.id).run();
+  return c.json({ ok: true });
+});
+
 app.onError((e, c) => { console.error(e); return c.json({ error: 'Errore del server' }, 500); });
 export default app;
