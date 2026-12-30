@@ -308,12 +308,28 @@ app.post('/cantieri/:id/squadra/togli', async (c) => {
 });
 
 const dataValida = (d) => /^20\d\d-\d\d-\d\d$/.test(d) && !Number.isNaN(Date.parse(d)) && new Date(d).toISOString().startsWith(d);
+// aggiunge la persona in rubrica (o riusa quella con lo stesso nome) e la collega al cantiere
+async function nuovoResponsabile(c, cantiereId, nome, telefono) {
+  const utente = c.get('utente').id;
+  const esistente = await c.env.DB.prepare("SELECT id FROM contatti WHERE utente_id=?1 AND lower(nome)=lower(?2) AND (?3='' OR telefono=?3)").bind(utente, nome, telefono).first();
+  const id = esistente?.id || crypto.randomUUID();
+  if (!esistente) await c.env.DB.prepare('INSERT INTO contatti VALUES (?,?,?,?,?)').bind(id, utente, nome, '', telefono).run();
+  await c.env.DB.prepare('INSERT OR IGNORE INTO cantiere_contatti (cantiere_id,contatto_id,autore_id) VALUES (?,?,?)').bind(cantiereId, id, utente).run();
+  return id;
+}
 // restituisce i campi validati di una fase, oppure un messaggio di errore
 async function campiFase(c, cantiereId, attuale) {
   const b = await corpo(c);
   const nome = testo(b.nome, 80), inizio = testo(b.inizio, 10), fine = testo(b.fine, 10), contatto = testo(b.contatto) || null;
   if (!nome || !dataValida(inizio) || !dataValida(fine)) return { errore: 'Inserisci nome e date' };
   if (fine < inizio) return { errore: 'La data di fine viene prima dell’inizio' };
+  // "nuovo": il responsabile viene creato direttamente dal cronoprogramma
+  if (contatto === 'nuovo') {
+    const persona = testo(b.nuovoNome, 80), telefono = testo(b.nuovoTelefono, 30);
+    if (!persona) return { errore: 'Scrivi il nome del responsabile' };
+    if (telefono && !/^\+?[0-9 ().\/-]{5,}$/.test(telefono)) return { errore: 'Numero di telefono non valido' };
+    return { valori: [nome, inizio, fine, await nuovoResponsabile(c, cantiereId, persona, telefono)] };
+  }
   if (contatto && contatto !== attuale && !(await c.env.DB.prepare('SELECT 1 x FROM cantiere_contatti WHERE cantiere_id=? AND contatto_id=?').bind(cantiereId, contatto).first())) return { errore: 'Il responsabile deve essere un contatto del cantiere' };
   return { valori: [nome, inizio, fine, contatto] };
 }

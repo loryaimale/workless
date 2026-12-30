@@ -19,8 +19,9 @@ export default function Crono({ cantiere, api }) {
 
   const leggiContatti = () => api(`/cantieri/${cantiere}/contatti`).then(setContatti).catch((x) => setErrore(x.message));
   useEffect(() => { leggiContatti(); }, [cantiere]);
-  const apri = (f) => { setErrore(''); setForm(f); setAperto(true); };
-  const chiudi = () => { setForm({}); setAperto(false); };
+  const [nuovoNome, setNuovoNome] = useState(false);
+  const apri = (f) => { setErrore(''); setForm(f); setNuovoNome(false); setAperto(true); };
+  const chiudi = () => { setForm({}); setNuovoNome(false); setAperto(false); };
   const azione = async (path, body) => {
     try { await api(path, body); setErrore(''); await carica(); } catch (x) { setErrore(x.message); }
   };
@@ -28,7 +29,7 @@ export default function Crono({ cantiere, api }) {
     e.preventDefault();
     const modulo = e.currentTarget, d = Object.fromEntries(new FormData(modulo));
     setAttesa(true); setErrore('');
-    try { await api(form.id ? `${base}/${form.id}` : base, d); modulo.reset(); chiudi(); await carica(); }
+    try { await api(form.id ? `${base}/${form.id}` : base, d); modulo.reset(); chiudi(); await Promise.all([carica(), leggiContatti()]); }
     catch (x) { setErrore(x.message); }
     setAttesa(false);
   };
@@ -49,13 +50,19 @@ export default function Crono({ cantiere, api }) {
             <label className="min-w-0 text-sm">Fine<input type="date" name="fine" defaultValue={form.fine || oggi} required /></label>
           </div>
           <label className="block text-sm">Responsabile (facoltativo)
-            <select name="contatto" defaultValue={form.contatto_id || ''}>
+            <select name="contatto" defaultValue={form.contatto_id || ''} onChange={(e) => setNuovoNome(e.target.value === 'nuovo')}>
               <option value="">Nessuno</option>
               {form.contatto_id && !contatti.some((k) => k.id === form.contatto_id) && <option value={form.contatto_id}>{form.responsabile}</option>}
               {contatti.map((k) => <option key={k.id} value={k.id}>{k.nome}</option>)}
+              <option value="nuovo">+ Nuovo nome…</option>
             </select>
           </label>
-          {!contatti.length && <p className="text-sm text-stone-500">Per assegnare una fase, aggiungi prima un contatto al cantiere.</p>}
+          {nuovoNome && (
+            <div className="space-y-3">
+              <input name="nuovoNome" placeholder="Nome del responsabile" aria-label="Nome del responsabile" maxLength={80} required />
+              <input name="nuovoTelefono" type="tel" placeholder="Telefono (facoltativo)" aria-label="Telefono del responsabile" maxLength={30} />
+            </div>
+          )}
           <button className="btn w-full" disabled={attesa}>{attesa ? 'Attendi…' : form.id ? 'Salva modifiche' : 'Aggiungi fase'}</button>
           {form.id && <button type="button" onClick={chiudi} className="azione w-full">Annulla modifica</button>}
         </form>

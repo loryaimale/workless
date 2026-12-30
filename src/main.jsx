@@ -140,8 +140,10 @@ function Contatti({ cantiere }) {
         {lista.map((k) => (
           <li key={k.id} className="flex flex-wrap items-center gap-2 py-2">
             <div className="min-w-0 basis-full sm:basis-0 sm:grow"><p className="truncate font-medium">{k.nome}</p><p className="text-sm text-stone-500">{k.ruolo || k.telefono}</p></div>
+            {k.telefono ? (<>
             <a href={`tel:${k.telefono.replace(/[^0-9+]/g, '')}`} className="btn !py-2 text-sm">Chiama</a>
             <a href={whatsapp(k.telefono)} target="_blank" rel="noreferrer" className="rounded-xl bg-emerald-100 px-3 py-2 text-sm font-semibold text-emerald-900">WhatsApp</a>
+            </>) : <span className="text-sm text-stone-500">Numero mancante</span>}
             {k.puo && <button onClick={() => azione(base + '/togli', { contatto: k.id })} className="text-sm text-red-700 cursor-pointer">Togli</button>}
           </li>
         ))}
@@ -473,8 +475,10 @@ function Rubrica() {
             {trova(lista, cerca).map((k) => (
               <li key={k.id} className="card flex flex-wrap items-center gap-2">
                 <div className="min-w-0 basis-full sm:basis-0 sm:grow"><p className="truncate font-medium">{k.nome}</p><p className="text-sm text-stone-500">{k.ruolo ? `${k.ruolo} · ` : ''}{k.telefono}</p></div>
-                <a href={`tel:${numero(k.telefono)}`} className="btn !py-2 text-sm">Chiama</a>
+                {k.telefono ? (<>
+            <a href={`tel:${numero(k.telefono)}`} className="btn !py-2 text-sm">Chiama</a>
                 <a href={whatsapp(k.telefono)} target="_blank" rel="noreferrer" className="rounded-xl bg-emerald-100 px-3 py-2 text-sm font-semibold text-emerald-900">WhatsApp</a>
+            </>) : <span className="text-sm text-stone-500">Numero mancante</span>}
                 <button onClick={() => elimina(k)} className="pericolo ml-auto sm:ml-2">Elimina</button>
               </li>
             ))}
