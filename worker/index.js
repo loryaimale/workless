@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { bodyLimit } from 'hono/body-limit';
+import { UNITA_PREV, ALIQUOTE, leggiNumero, totali } from '../src/calcolo.js';
 
 const app = new Hono().basePath('/api');
 const enc = new TextEncoder();
@@ -17,9 +18,10 @@ const coord = (v, max) => (typeof v === 'number' && Math.abs(v) <= max ? v : nul
 
 const MB = 1024 * 1024;
 const TIPI = ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif', 'application/pdf'];
-const caricamento = (c) => c.req.method === 'POST' && /^\/api\/(cantieri|clienti)\/[^/]+\/file$/.test(c.req.path);
+const caricamento = (c) => c.req.method === 'POST' && /^\/api\/(cantieri|clienti)\/[^/]+\/file$/.test(c.req.path) || (c.req.method === 'POST' && c.req.path === '/api/azienda/logo');
 const piccolo = bodyLimit({ maxSize: 10 * 1024 });
-app.use('*', (c, next) => (caricamento(c) ? next() : piccolo(c, next)));
+const medio = bodyLimit({ maxSize: 200 * 1024 }); // un preventivo ha molte righe
+app.use('*', (c, next) => (caricamento(c) ? next() : /^\/api\/preventivi(\/|$)/.test(c.req.path) ? medio(c, next) : piccolo(c, next)));
 app.use('*', async (c, next) => {
   const origin = c.req.header('Origin');
   if (c.req.method !== 'GET') {
@@ -626,6 +628,142 @@ app.post('/clienti/:id/file/:file/elimina', async (c) => {
   if (!f || !(chi(c).controlla || f.autore_id === c.get('utente').id)) return c.json({ error: 'File non trovato' }, 404);
   await c.env.FILE.delete(f.id);
   await c.env.DB.prepare('DELETE FROM clienti_file WHERE id=?').bind(f.id).run();
+  return c.json({ ok: true });
+});
+
+// ---- preventivi: ufficio, amministrazione e admin ----
+const STATI_PREV = ['Bozza', 'Inviato', 'Accettato', 'Rifiutato'];
+const nonOperaio = async (c, next) => {
+  if (c.get('ruolo') === 'operaio') return c.json({ error: 'Non autorizzato' }, 403);
+  await next();
+};
+for (const p of ['/preventivi/*', '/voci/*', '/azienda/*']) app.use(p, nonOperaio);
+
+// dati aziendali: li cambiano solo admin e amministrazione
+const soloDirezione = async (c, next) => {
+  if (!chi(c).controlla) return c.json({ error: 'I dati aziendali li modifica l’amministrazione' }, 403);
+  await next();
+};
+const leggiAzienda = (c) => c.env.DB.prepare('SELECT * FROM azienda WHERE id=1').first();
+app.get('/azienda', async (c) => {
+  const a = await leggiAzienda(c);
+  return c.json({ ...a, modifica: !!chi(c).controlla });
+});
+app.post('/azienda', soloDirezione, async (c) => {
+  const b = await corpo(c);
+  await c.env.DB.prepare('UPDATE azienda SET nome=?, indirizzo=?, piva=?, telefono=?, email=?, condizioni=? WHERE id=1').bind(testo(b.nome, 120), testo(b.indirizzo, 200), testo(b.piva, 40), testo(b.telefono, 40), testo(b.email), testo(b.condizioni, 3000)).run();
+  return c.json({ ok: true });
+});
+app.post('/azienda/logo', soloDirezione, async (c) => {
+  const tipo = c.req.header('Content-Type') || '';
+  if (!['image/png', 'image/jpeg', 'image/webp'].includes(tipo)) return c.json({ error: 'Il logo deve essere un’immagine PNG o JPG' }, 415);
+  const dati = await c.req.arrayBuffer();
+  if (dati.byteLength > MB) return c.json({ error: 'Logo troppo grande: massimo 1 MB' }, 413);
+  const vecchio = (await leggiAzienda(c)).logo, id = 'logo-' + crypto.randomUUID();
+  await c.env.FILE.put(id, dati);
+  await c.env.DB.prepare('UPDATE azienda SET logo=?, logo_tipo=? WHERE id=1').bind(id, tipo).run();
+  if (vecchio) await c.env.FILE.delete(vecchio);
+  return c.json({ ok: true });
+});
+app.get('/azienda/logo', async (c) => {
+  const a = await leggiAzienda(c);
+  return inviaFile(c, a.logo ? { id: a.logo, tipo: a.logo_tipo, nome: 'logo' } : null);
+});
+
+// riga valida oppure null
+function riga(r) {
+  const descrizione = testo(r?.descrizione, 500), quantita = leggiNumero(r?.quantita), euro = leggiNumero(r?.prezzo), iva = Number(r?.iva);
+  if (!descrizione || !(quantita > 0 && quantita <= 1e6) || !(euro >= 0 && euro <= 1e7) || !UNITA_PREV.includes(r.unita) || !ALIQUOTE.includes(iva)) return null;
+  return { descrizione, quantita, unita: r.unita, prezzo: Math.round(euro * 100), iva };
+}
+async function campiPreventivo(c) {
+  const b = await corpo(c);
+  const righe = Array.isArray(b.righe) && b.righe.length <= 100 ? b.righe.map(riga) : [];
+  if (!righe.length || righe.includes(null)) return { errore: 'Controlla le righe: servono descrizione, quantità e prezzo' };
+  const data = testo(b.data, 10), validita = Number(b.validita);
+  if (!dataValida(data) || !Number.isInteger(validita) || validita < 1 || validita > 365) return { errore: 'Controlla data e giorni di validità' };
+  let cliente = null;
+  if (b.cliente_id === 'nuovo') {
+    const nome = testo(b.nuovoNome, 80);
+    if (!nome) return { errore: 'Scrivi il nome del cliente' };
+    cliente = { id: crypto.randomUUID(), nome, indirizzo: testo(b.nuovoIndirizzo, 200), nuovo: true };
+  } else cliente = await c.env.DB.prepare('SELECT id, nome, indirizzo FROM clienti WHERE id=?').bind(testo(b.cliente_id)).first();
+  if (!cliente) return { errore: 'Scegli il cliente' };
+  const t = totali(righe);
+  const comandi = cliente.nuovo ? [c.env.DB.prepare('INSERT INTO clienti (id,nome,indirizzo,autore_id,data) VALUES (?,?,?,?,?)').bind(cliente.id, cliente.nome, cliente.indirizzo, c.get('utente').id, Date.now())] : [];
+  return { cliente, comandi, data, anno: Number(data.slice(0, 4)), valori: [cliente.id, cliente.nome, cliente.indirizzo, data, validita, testo(b.oggetto, 200), testo(b.condizioni, 3000), JSON.stringify(righe), t.imponibile, t.iva, t.totale] };
+}
+const uscita = (p) => ({ ...p, righe: JSON.parse(p.righe) });
+app.get('/preventivi', async (c) => {
+  const { results } = await c.env.DB.prepare('SELECT p.*, q.id cantiere_id FROM preventivi p LEFT JOIN cantieri q ON q.id=p.cantiere_id ORDER BY p.anno DESC, p.numero DESC').all();
+  const elimina = c.get('ruolo') === 'admin';
+  return c.json(results.map((p) => ({ ...uscita(p), elimina })));
+});
+// il numero riparte ogni anno e non viene mai riusato
+async function inserisciPreventivo(c, anno, valori, prima = []) {
+  const id = crypto.randomUUID();
+  await c.env.DB.batch([
+    ...prima,
+    c.env.DB.prepare('INSERT INTO contatori VALUES (?1,1) ON CONFLICT(anno) DO UPDATE SET ultimo=ultimo+1').bind(anno),
+    c.env.DB.prepare('INSERT INTO preventivi (cliente_id,cliente_nome,cliente_indirizzo,data,validita,oggetto,condizioni,righe,imponibile,iva,totale,id,anno,numero,autore_id,creato) SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,ultimo,?14,?15 FROM contatori WHERE anno=?13').bind(...valori, id, anno, c.get('utente').id, Date.now()),
+  ]);
+  return id;
+}
+app.post('/preventivi', async (c) => {
+  const p = await campiPreventivo(c);
+  if (p.errore) return c.json({ error: p.errore }, 400);
+  return c.json({ id: await inserisciPreventivo(c, p.anno, p.valori, p.comandi) });
+});
+const unPreventivo = (c) => c.env.DB.prepare('SELECT * FROM preventivi WHERE id=?').bind(c.req.param('id')).first();
+app.post('/preventivi/:id', async (c) => {
+  if (!(await unPreventivo(c))) return c.json({ error: 'Preventivo non trovato' }, 404);
+  const p = await campiPreventivo(c);
+  if (p.errore) return c.json({ error: p.errore }, 400);
+  await c.env.DB.batch([...p.comandi, c.env.DB.prepare('UPDATE preventivi SET cliente_id=?, cliente_nome=?, cliente_indirizzo=?, data=?, validita=?, oggetto=?, condizioni=?, righe=?, imponibile=?, iva=?, totale=? WHERE id=?').bind(...p.valori, c.req.param('id'))]);
+  return c.json({ id: c.req.param('id') });
+});
+app.post('/preventivi/:id/stato', async (c) => {
+  const stato = (await corpo(c)).stato;
+  if (!STATI_PREV.includes(stato)) return c.json({ error: 'Stato non valido' }, 400);
+  await c.env.DB.prepare('UPDATE preventivi SET stato=? WHERE id=?').bind(stato, c.req.param('id')).run();
+  return c.json({ ok: true });
+});
+app.post('/preventivi/:id/duplica', async (c) => {
+  const p = await unPreventivo(c);
+  if (!p) return c.json({ error: 'Preventivo non trovato' }, 404);
+  const oggi = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Rome' }).format(new Date());
+  return c.json({ id: await inserisciPreventivo(c, Number(oggi.slice(0, 4)), [p.cliente_id, p.cliente_nome, p.cliente_indirizzo, oggi, p.validita, p.oggetto, p.condizioni, p.righe, p.imponibile, p.iva, p.totale]) });
+});
+app.post('/preventivi/:id/cantiere', async (c) => {
+  const p = await unPreventivo(c);
+  if (!p) return c.json({ error: 'Preventivo non trovato' }, 404);
+  const id = crypto.randomUUID(), nome = testo([p.cliente_nome, p.oggetto].filter(Boolean).join(' · '), 80);
+  const [r] = await c.env.DB.batch([
+    c.env.DB.prepare('INSERT INTO cantieri SELECT ?1,?2,?3,cliente_indirizzo,NULL,NULL,totale FROM preventivi WHERE id=?4 AND NOT EXISTS (SELECT 1 FROM cantieri q WHERE q.id=preventivi.cantiere_id)').bind(id, c.get('utente').id, nome, p.id),
+    c.env.DB.prepare("UPDATE preventivi SET cantiere_id=?1, stato='Accettato' WHERE id=?2 AND EXISTS (SELECT 1 FROM cantieri WHERE id=?1)").bind(id, p.id),
+    c.env.DB.prepare("UPDATE clienti SET stato='Accettato', richiamare='', cantiere_id=CASE WHEN EXISTS (SELECT 1 FROM cantieri q WHERE q.id=clienti.cantiere_id) THEN cantiere_id ELSE ?1 END WHERE id=?2 AND EXISTS (SELECT 1 FROM cantieri WHERE id=?1)").bind(id, p.cliente_id),
+  ]);
+  if (!r.meta.changes) return c.json({ error: 'Il cantiere di questo preventivo esiste già' }, 409);
+  return c.json({ ok: true, cantiere: id });
+});
+app.post('/preventivi/:id/elimina', soloAdmin, async (c) => {
+  await c.env.DB.prepare('DELETE FROM preventivi WHERE id=?').bind(c.req.param('id')).run();
+  return c.json({ ok: true });
+});
+
+app.get('/voci', async (c) => {
+  const { results } = await c.env.DB.prepare('SELECT * FROM voci ORDER BY descrizione COLLATE NOCASE').all();
+  return c.json(results);
+});
+app.post('/voci', async (c) => {
+  const r = riga({ quantita: 1, ...(await corpo(c)) });
+  if (!r) return c.json({ error: 'Servono descrizione e prezzo' }, 400);
+  // stessa descrizione: si aggiorna il prezzo
+  await c.env.DB.prepare('INSERT INTO voci VALUES (?,?,?,?,?) ON CONFLICT(descrizione) DO UPDATE SET unita=excluded.unita, prezzo=excluded.prezzo, iva=excluded.iva').bind(crypto.randomUUID(), r.descrizione, r.unita, r.prezzo, r.iva).run();
+  return c.json({ ok: true });
+});
+app.post('/voci/:id/elimina', async (c) => {
+  await c.env.DB.prepare('DELETE FROM voci WHERE id=?').bind(c.req.param('id')).run();
   return c.json({ ok: true });
 });
 
