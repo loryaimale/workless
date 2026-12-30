@@ -31,8 +31,30 @@ export default function Acquisti({ cantiere, api, Form }) {
   const scelto = catalogo.find((p) => p.nome.toLowerCase() === cercato);
   const suggeriti = scelto ? [] : catalogo.filter((p) => p.nome.toLowerCase().includes(cercato));
 
-  const riga = (v) => (
+  const daComprare = voci.filter((v) => !v.comprato);
+  const sposta = (v, verso) => {
+    const ids = daComprare.map((x) => x.id), da = ids.indexOf(v.id), altro = ids[da + verso];
+    if (!altro) return;
+    // lo scambio si vede subito, poi si salva
+    setVoci((l) => {
+      const n = [...l], i = n.findIndex((x) => x.id === v.id), j = n.findIndex((x) => x.id === altro);
+      [n[i], n[j]] = [n[j], n[i]];
+      return n;
+    });
+    azione(`${base}/${v.id}/sposta`, { verso });
+  };
+  const freccia = (v, verso, segno, testo, ferma) => (
+    <button type="button" aria-label={`${testo} ${v.nome}`} disabled={ferma} onClick={() => sposta(v, verso)} className="h-7 w-9 cursor-pointer rounded-lg bg-amber-100 text-sm text-amber-950 hover:bg-amber-200 disabled:cursor-default disabled:opacity-30">{segno}</button>
+  );
+
+  const riga = (v, i) => (
     <li key={v.id} className="flex items-center gap-3 py-2">
+      {v.ordina && !v.comprato && (
+        <div className="flex shrink-0 flex-col gap-1">
+          {freccia(v, -1, '↑', 'Sposta su', i === 0)}
+          {freccia(v, 1, '↓', 'Sposta giù', i === daComprare.length - 1)}
+        </div>
+      )}
       <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 py-1">
         <input type="checkbox" className="!h-6 !w-6 shrink-0 accent-emerald-600" checked={!!v.comprato} onChange={(e) => spunta(v.id, e.target.checked)} />
         <span className={`min-w-0 flex-1 break-words ${v.comprato ? 'text-stone-500 line-through' : 'font-medium'}`}>{v.nome}<span className="block text-xs font-normal text-stone-500">{v.autore}</span></span>
@@ -68,7 +90,7 @@ export default function Acquisti({ cantiere, api, Form }) {
       <div className="space-y-4">
         {errore && <p role="alert" className="text-sm text-red-700">{errore}</p>}
         {!voci.length && <p className="vuoto">La lista è vuota.</p>}
-        {gruppo('Da comprare', voci.filter((v) => !v.comprato))}
+        {gruppo('Da comprare', daComprare)}
         {gruppo('Acquistati', voci.filter((v) => v.comprato))}
       </div>
     </Colonne>
