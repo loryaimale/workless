@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useAggiorna } from './aggiorna.js';
 import { Pannello, Colonne } from './ui.jsx';
+import { conferma } from './conferma.js';
 
 const STATI = ['da fare', 'in corso', 'finita'];
 const COLORI = { 'da fare': 'bg-stone-400', 'in corso': 'bg-amber-500', finita: 'bg-emerald-600' };
@@ -90,7 +91,7 @@ export default function Crono({ cantiere, api }) {
                   {STATI.map((s) => <option key={s}>{s}</option>)}
                 </select>
                 {f.puo && <button onClick={() => apri(f)} className="text-sm text-orange-700 cursor-pointer">Modifica</button>}
-                {f.puo && <button onClick={() => window.confirm(`Eliminare la fase «${f.nome}»?`) && azione(`${base}/${f.id}/elimina`, {})} className="text-sm text-red-700 cursor-pointer">Elimina</button>}
+                {f.puo && <button onClick={async () => (await conferma(`Eliminare la fase «${f.nome}»?`)) && azione(`${base}/${f.id}/elimina`, {})} className="text-sm text-red-700 cursor-pointer">Elimina</button>}
               </div>
             </li>
           );

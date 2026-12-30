@@ -7,6 +7,7 @@ import Crono from './crono.jsx';
 import Acquisti, { Prodotti } from './acquisti.jsx';
 import Aiuto from './aiuto.jsx';
 import { Icona, Pannello, Colonne } from './ui.jsx';
+import { conferma } from './conferma.js';
 
 const RUOLI = { operaio: 'Operaio', ufficio: 'Ufficio', amministrazione: 'Amministrazione', admin: 'Admin' };
 const SceltaRuolo = (props) => <select name="ruolo" aria-label="Ruolo" {...props}>{['operaio', 'ufficio', 'amministrazione'].map((r) => <option key={r} value={r}>{RUOLI[r]}</option>)}</select>;
@@ -93,7 +94,7 @@ function Allegati({ cantiere }) {
     input.value = ''; setStato(errore); carica();
   });
   const elimina = async (f) => {
-    if (!window.confirm(`Eliminare «${f.nome}»?`)) return;
+    if (!(await conferma(`Eliminare «${f.nome}»?`))) return;
     try { await api(`/file/${f.id}/elimina`, {}); carica(); } catch (x) { setStato(x.message); }
   };
   return (
@@ -133,7 +134,7 @@ function Contatti({ cantiere }) {
   };
   useAggiorna(carica, cantiere);
   const azione = async (path, body, domanda) => {
-    if (domanda && !window.confirm(domanda)) return;
+    if (domanda && !(await conferma(domanda))) return;
     try { await api(path, body); setErrore(''); await carica(); } catch (x) { setErrore(x.message); }
   };
   const [cerca, setCerca] = useState('');
@@ -194,7 +195,7 @@ function Squadra({ cantiere }) {
   const carica = () => api(base).then(setLista).catch((x) => setErrore(x.message));
   useAggiorna(carica, cantiere);
   const togli = async (email) => {
-    if (!window.confirm(`Togliere ${email} dalla squadra?`)) return;
+    if (!(await conferma(`Togliere ${email} dalla squadra?`, 'Togli'))) return;
     try { await api(base + '/togli', { email }); carica(); } catch (x) { setErrore(x.message); }
   };
   return (
@@ -228,7 +229,7 @@ function Note({ cantiere }) {
   const carica = () => api(base).then(setNote).catch((x) => setErrore(x.message));
   useAggiorna(carica, cantiere);
   const elimina = async (id) => {
-    if (!window.confirm('Eliminare questa nota?')) return;
+    if (!(await conferma('Eliminare questa nota?'))) return;
     try { await api(`${base}/${id}/elimina`, {}); setErrore(''); await carica(); } catch (x) { setErrore(x.message); }
   };
   return (
@@ -263,7 +264,7 @@ function Spese({ c, onChange }) {
   const carica = () => api(`/cantieri/${c.id}/spese`).then(setSpese).catch(() => {});
   useAggiorna(carica, c.id);
   const elimina = async (id) => {
-    if (!window.confirm('Eliminare questa spesa?')) return;
+    if (!(await conferma('Eliminare questa spesa?'))) return;
     try { await api(`/spese/${id}/elimina`, {}); await carica(); await onChange(); } catch (x) { window.alert(x.message); }
   };
   return (
@@ -303,7 +304,7 @@ function Dettaglio({ c, onBack, onChange }) {
   const destinazione = encodeURIComponent(c.indirizzo || (c.lat != null ? `${c.lat},${c.lng}` : ''));
   const elimina = async () => {
     setMenu(false);
-    if (!window.confirm(`Eliminare «${c.nome}» con tutte le spese e i file? Non si può annullare.`)) return;
+    if (!(await conferma(`Eliminare «${c.nome}» con tutte le spese e i file? Non si può annullare.`))) return;
     try { await api(`/cantieri/${c.id}/elimina`, {}); await onChange(); onBack(); }
     catch (x) { window.alert(x.message); }
   };
@@ -366,7 +367,7 @@ function Inviti() {
   const carica = () => api('/inviti/lista').then(setLista).catch((x) => setErrore(x.message));
   useAggiorna(carica);
   const togli = async (email) => {
-    if (!window.confirm(`Togliere l'invito a ${email}? Non potrà più entrare nell'app.`)) return;
+    if (!(await conferma(`Togliere l'invito a ${email}? Non potrà più entrare nell'app.`, 'Togli'))) return;
     try { await api('/inviti/elimina', { email }); carica(); } catch (x) { setErrore(x.message); }
   };
   return (
@@ -449,7 +450,7 @@ function Rubrica() {
   };
   const cambia = (i) => { const s = new Set(scelti); s.has(i) ? s.delete(i) : s.add(i); setScelti(s); };
   const elimina = async (k) => {
-    if (!window.confirm(`Eliminare «${k.nome}» dalla rubrica e da tutti i cantieri?`)) return;
+    if (!(await conferma(`Eliminare «${k.nome}» dalla rubrica e da tutti i cantieri?`))) return;
     try { await api('/contatti/elimina', { id: k.id }); carica(); } catch (x) { setMessaggio(x.message); }
   };
 

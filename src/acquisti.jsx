@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useAggiorna } from './aggiorna.js';
 import { Pannello, Colonne } from './ui.jsx';
+import { conferma } from './conferma.js';
 
 const UNITA = ['pz', 'sacchi', 'scatole', 'm', 'm²', 'm³', 'kg', 'litri'];
 const numero = (q) => q.toLocaleString('it-IT');
@@ -38,7 +39,7 @@ export default function Acquisti({ cantiere, api, Form }) {
         <span className={`min-w-0 flex-1 break-words ${v.comprato ? 'text-stone-500 line-through' : 'font-medium'}`}>{v.nome}<span className="block text-xs font-normal text-stone-500">{v.autore}</span></span>
         <span className="shrink-0 font-semibold">{numero(v.quantita)} {v.unita}</span>
       </label>
-      {v.puo && <button aria-label={`Elimina ${v.nome}`} onClick={() => window.confirm(`Togliere «${v.nome}» dalla lista?`) && azione(`${base}/${v.id}/elimina`, {})} className="pericolo px-1 text-xl">×</button>}
+      {v.puo && <button aria-label={`Elimina ${v.nome}`} onClick={async () => (await conferma(`Togliere «${v.nome}» dalla lista?`, 'Togli')) && azione(`${base}/${v.id}/elimina`, {})} className="pericolo px-1 text-xl">×</button>}
     </li>
   );
   const gruppo = (titolo, lista) => !!lista.length && (
@@ -139,7 +140,7 @@ export function Prodotti({ api, Form }) {
                     </div>
                   )}
                   <span className="min-w-0 flex-1 break-words">{p.nome} <span className="text-sm text-stone-500">{p.unita}</span></span>
-                  <button onClick={() => window.confirm(`Togliere «${p.nome}» dal catalogo? Le liste dei cantieri non cambiano.`) && azione(`/prodotti/${p.id}/elimina`)} className="pericolo">Elimina</button>
+                  <button onClick={async () => (await conferma(`Togliere «${p.nome}» dal catalogo? Le liste dei cantieri non cambiano.`, 'Togli')) && azione(`/prodotti/${p.id}/elimina`)} className="pericolo">Elimina</button>
                 </li>
               ))}
             </ul>

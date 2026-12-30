@@ -58,7 +58,7 @@ export default function Aiuto({ admin, api, Form, onLetti }) {
               <div className="flex flex-wrap items-center gap-4">
                 <button onClick={() => setRispondo(m.id)} className="btn !py-2 text-sm">{m.risposta ? 'Modifica risposta' : 'Rispondi'}</button>
                 <button onClick={() => azione(`/aiuto/${m.id}/risolto`, { risolto: !m.risolto })} className="azione">{m.risolto ? 'Riapri' : 'Segna come risolto'}</button>
-                <button onClick={() => window.confirm('Eliminare questo messaggio?') && azione(`/aiuto/${m.id}/elimina`, {})} className="pericolo">Elimina</button>
+                <button onClick={async () => (await conferma('Eliminare questo messaggio?')) && azione(`/aiuto/${m.id}/elimina`, {})} className="pericolo">Elimina</button>
               </div>
             ))}
           </li>
