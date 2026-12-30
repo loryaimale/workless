@@ -278,7 +278,6 @@ function Cantieri({ nome, admin, onExit }) {
       <header className="flex items-center justify-between"><div><p className="text-sm text-stone-500">Ciao {nome}</p><h1 className="text-2xl font-bold text-amber-500">WorkLess</h1></div><div className="flex gap-4">{admin && <button onClick={() => { setInviti(true); setId(null); }} className="text-orange-700 cursor-pointer">Inviti</button>}<button onClick={onExit} className="text-orange-700 cursor-pointer">Esci</button></div></header>
       {inviti ? <Inviti onBack={() => setInviti(false)} /> : scelto ? <Dettaglio c={scelto} onBack={() => setId(null)} onChange={carica} /> : (
         <>
-          <div className="rounded-2xl bg-amber-500 p-5 text-amber-950"><p className="text-sm">Spesa totale</p><p className="text-3xl font-bold">{euro(lista.reduce((t, c) => t + c.speso, 0))}</p></div>
           <ul className="grid gap-3 md:grid-cols-2">
             {lista.map((c) => (<li key={c.id}><button onClick={() => setId(c.id)} className="card w-full text-left cursor-pointer hover:border-amber-400"><div className="flex justify-between gap-3"><span className="font-semibold">{c.nome}{!c.proprietario && <span className="ml-2 rounded-full bg-emerald-100 px-2 py-0.5 text-xs text-emerald-900">Condiviso</span>}</span><span>{euro(c.speso)}</span></div><p className="text-sm text-stone-500">{c.indirizzo || 'Indirizzo non indicato'}</p><Barra {...c} /></button></li>))}
           </ul>
