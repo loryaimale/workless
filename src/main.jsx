@@ -8,6 +8,8 @@ import { Icona, Pannello, Colonne } from './ui.jsx';
 async function api(path, body) {
   const r = await fetch('/api' + path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : undefined);
   const d = await r.json().catch(() => ({}));
+  // accesso scaduto o disattivato: si torna alla schermata di accesso
+  if (r.status === 401) window.dispatchEvent(new Event('uscito'));
   if (!r.ok) throw new Error(d.error || 'Connessione non riuscita');
   return d;
 }
@@ -564,8 +566,16 @@ function Cantieri({ nome, admin, onExit }) {
 
 function App() {
   const [io, setIo] = useState();
-  useEffect(() => { api('/io').then(setIo).catch(() => setIo(null)); }, []);
+  useEffect(() => {
+    const fuori = () => setIo(null);
+    // quando si torna sull'app si ricontrolla che l'accesso sia ancora valido
+    const controlla = () => { if (!document.hidden) api('/io').catch(() => {}); };
+    window.addEventListener('uscito', fuori);
+    document.addEventListener('visibilitychange', controlla);
+    api('/io').then(setIo).catch(() => setIo(null));
+    return () => { window.removeEventListener('uscito', fuori); document.removeEventListener('visibilitychange', controlla); };
+  }, []);
   if (io === undefined) return null;
-  return io ? <Cantieri nome={io.nome} admin={io.admin} onExit={async () => { await api('/esci', {}); setIo(null); }} /> : <Accesso onOk={() => api('/io').then(setIo)} />;
+  return io ? <Cantieri nome={io.nome} admin={io.admin} onExit={async () => { try { await api('/esci', {}); setIo(null); } catch (x) { window.alert(x.message); } }} /> : <Accesso onOk={() => api('/io').then(setIo)} />;
 }
 createRoot(document.getElementById('root')).render(<App />);
