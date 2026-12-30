@@ -5,6 +5,7 @@ import { useAggiorna, occupato, ricorda, ricordato } from './aggiorna.js';
 import { leggiVcard, numero } from './vcard.js';
 import Crono from './crono.jsx';
 import Acquisti, { Prodotti } from './acquisti.jsx';
+import Aiuto from './aiuto.jsx';
 import { Icona, Pannello, Colonne } from './ui.jsx';
 
 const api = (path, body) => (body ? occupato(() => chiama(path, body)) : chiama(path));
@@ -509,6 +510,9 @@ function Cantieri({ nome, admin, onExit }) {
   const [pos, setPos] = useState(null);
   const carica = () => api('/cantieri').then(setLista).catch(() => {});
   useAggiorna(carica);
+  const [nuovi, setNuovi] = useState(0);
+  const contaNuovi = () => api('/aiuto/nuovi').then((r) => setNuovi(r.n)).catch(() => {});
+  useAggiorna(contaNuovi);
   const scelto = lista?.find((c) => c.id === id);
   const vai = (p) => { setPagina(p); setId(null); window.scrollTo(0, 0); };
   const [cercoVia, setCercoVia] = useState('');
@@ -523,20 +527,21 @@ function Cantieri({ nome, admin, onExit }) {
       catch { campo.value = `${punto.lat.toFixed(6)}, ${punto.lng.toFixed(6)}`; setCercoVia('Via non trovata: ho scritto le coordinate.'); }
     }, () => setCercoVia('Posizione non disponibile: controlla i permessi del browser.'), { enableHighAccuracy: true, timeout: 15000 });
   };
-  const voci = [['cantieri', 'Cantieri'], ['rubrica', 'Rubrica'], ...(admin ? [['prodotti', 'Prodotti'], ['inviti', 'Inviti']] : []), ['profilo', 'Profilo']];
+  const voci = [['cantieri', 'Cantieri'], ['rubrica', 'Rubrica'], ...(admin ? [['prodotti', 'Prodotti'], ['inviti', 'Inviti']] : []), ['aiuto', 'Aiuto'], ['profilo', 'Profilo']];
   const trovati = (lista || []).filter((c) => `${c.nome} ${c.indirizzo || ''}`.toLowerCase().includes(cerca.trim().toLowerCase()));
   return (
     <div className="md:flex">
       <nav className="fixed inset-x-0 bottom-0 z-20 flex justify-around border-t border-stone-200 bg-white pb-[env(safe-area-inset-bottom)] md:sticky md:top-0 md:h-screen md:w-52 md:shrink-0 md:flex-col md:justify-start md:gap-1 md:border-r md:border-t-0 md:p-3">
         <p className="hidden px-3 py-2 text-2xl font-bold text-amber-500 md:block">WorkLess</p>
         {voci.map(([p, testo]) => (
-          <button key={p} onClick={() => vai(p)} aria-current={pagina === p ? 'page' : undefined} className={`flex flex-1 cursor-pointer flex-col items-center gap-0.5 py-2 text-xs md:flex-none md:flex-row md:gap-3 md:rounded-xl md:px-3 md:py-3 md:text-base ${pagina === p ? 'font-semibold text-amber-700 md:bg-amber-100 md:text-amber-950' : 'text-stone-500 md:hover:bg-stone-100'} ${p === 'profilo' ? 'md:mt-auto' : ''}`}><Icona nome={p} />{testo}</button>
+          <button key={p} onClick={() => vai(p)} aria-current={pagina === p ? 'page' : undefined} className={`flex flex-1 cursor-pointer flex-col items-center gap-0.5 py-2 text-xs md:flex-none md:flex-row md:gap-3 md:rounded-xl md:px-3 md:py-3 md:text-base ${pagina === p ? 'font-semibold text-amber-700 md:bg-amber-100 md:text-amber-950' : 'text-stone-500 md:hover:bg-stone-100'} ${p === 'profilo' ? 'md:mt-auto' : ''}`}><span className="relative"><Icona nome={p} />{p === 'aiuto' && nuovi > 0 && <span aria-label={`${nuovi} nuovi`} className="absolute -right-3 -top-1 min-w-4 rounded-full bg-red-600 px-1 text-center text-[10px] font-bold leading-4 text-white">{nuovi}</span>}</span>{testo}</button>
         ))}
       </nav>
       <main className="mx-auto w-full min-w-0 max-w-5xl px-4 pb-40 pt-4 md:px-8 md:pb-10 md:pt-6">
         {pagina === 'rubrica' && <Rubrica />}
         {pagina === 'inviti' && <Inviti />}
         {pagina === 'prodotti' && <Prodotti api={api} Form={Form} />}
+        {pagina === 'aiuto' && <Aiuto admin={admin} api={api} Form={Form} onLetti={contaNuovi} />}
         {pagina === 'profilo' && (
           <div className="max-w-md space-y-4">
             <h2 className="text-2xl font-bold">Profilo</h2>

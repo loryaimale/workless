@@ -481,5 +481,52 @@ app.post('/cantieri/:id/acquisti/:voce/elimina', async (c) => {
   return c.json({ ok: true });
 });
 
+// Aiuto: ognuno vede solo i propri messaggi, l'amministratore li vede tutti e risponde
+const sonoAdmin = (c) => amministratore(c, c.get('utente').email);
+app.get('/aiuto', async (c) => {
+  const admin = sonoAdmin(c);
+  const q = `SELECT m.id, m.testo, m.data, m.risposta, m.data_risposta, m.risolto, ${admin ? 'u.nome autore, u.email, m.letto_admin=0' : 'm.letto_utente=0'} nuovo FROM messaggi m LEFT JOIN utenti u ON u.id=m.autore_id ${admin ? '' : 'WHERE m.autore_id=?'} ORDER BY m.data DESC LIMIT 200`;
+  const s = c.env.DB.prepare(q);
+  const { results } = await (admin ? s : s.bind(c.get('utente').id)).all();
+  return c.json(results);
+});
+app.get('/aiuto/nuovi', async (c) => {
+  const s = sonoAdmin(c)
+    ? c.env.DB.prepare('SELECT COUNT(*) n FROM messaggi WHERE letto_admin=0')
+    : c.env.DB.prepare('SELECT COUNT(*) n FROM messaggi WHERE letto_utente=0 AND autore_id=?').bind(c.get('utente').id);
+  return c.json(await s.first());
+});
+app.post('/aiuto', async (c) => {
+  const messaggio = testo((await corpo(c)).testo, 2000);
+  if (!messaggio) return c.json({ error: 'Scrivi il messaggio' }, 400);
+  if (await limita(c, 'aiuto:' + c.get('utente').id)) return c.json({ error: 'Hai inviato troppi messaggi, riprova tra 15 minuti' }, 429);
+  await c.env.DB.prepare('INSERT INTO messaggi (id,autore_id,testo,data) VALUES (?,?,?,?)').bind(crypto.randomUUID(), c.get('utente').id, messaggio, Date.now()).run();
+  return c.json({ ok: true });
+});
+// segna come letti solo i messaggi che si sono davvero visti
+app.post('/aiuto/letti', async (c) => {
+  const ids = (await corpo(c)).ids;
+  if (!Array.isArray(ids) || !ids.length) return c.json({ ok: true });
+  const admin = sonoAdmin(c);
+  await c.env.DB.batch(ids.slice(0, 200).map((id) => admin
+    ? c.env.DB.prepare('UPDATE messaggi SET letto_admin=1 WHERE id=?').bind(String(id))
+    : c.env.DB.prepare('UPDATE messaggi SET letto_utente=1 WHERE id=? AND autore_id=?').bind(String(id), c.get('utente').id)));
+  return c.json({ ok: true });
+});
+app.post('/aiuto/:id/rispondi', soloAdmin, async (c) => {
+  const risposta = testo((await corpo(c)).risposta, 2000);
+  if (!risposta) return c.json({ error: 'Scrivi la risposta' }, 400);
+  await c.env.DB.prepare('UPDATE messaggi SET risposta=?, data_risposta=?, letto_utente=0, letto_admin=1 WHERE id=?').bind(risposta, Date.now(), c.req.param('id')).run();
+  return c.json({ ok: true });
+});
+app.post('/aiuto/:id/risolto', soloAdmin, async (c) => {
+  await c.env.DB.prepare('UPDATE messaggi SET risolto=? WHERE id=?').bind((await corpo(c)).risolto ? 1 : 0, c.req.param('id')).run();
+  return c.json({ ok: true });
+});
+app.post('/aiuto/:id/elimina', soloAdmin, async (c) => {
+  await c.env.DB.prepare('DELETE FROM messaggi WHERE id=?').bind(c.req.param('id')).run();
+  return c.json({ ok: true });
+});
+
 app.onError((e, c) => { console.error(e); return c.json({ error: 'Errore del server' }, 500); });
 export default app;
