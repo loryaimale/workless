@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
+import { useAggiorna } from './aggiorna.js';
 import { Pannello, Colonne } from './ui.jsx';
 
 const UNITA = ['pz', 'sacchi', 'scatole', 'm', 'm²', 'm³', 'kg', 'litri'];
@@ -14,7 +15,7 @@ export default function Acquisti({ cantiere, api, Form }) {
   const [errore, setErrore] = useState('');
   const base = `/cantieri/${cantiere}/acquisti`;
   const carica = () => api(base).then(setVoci).catch((x) => setErrore(x.message));
-  useEffect(() => { carica(); api('/prodotti').then(setCatalogo).catch(() => {}); }, [cantiere]);
+  useAggiorna(() => { carica(); api('/prodotti').then(setCatalogo).catch(() => {}); }, cantiere);
   const azione = async (path, body) => {
     try { await api(path, body); setErrore(''); } catch (x) { setErrore(x.message); }
     await carica();
@@ -82,7 +83,7 @@ export function Prodotti({ api, Form }) {
   const [cerca, setCerca] = useState('');
   const [errore, setErrore] = useState('');
   const carica = () => Promise.all([api('/prodotti'), api('/proposte')]).then(([a, b]) => { setLista(a); setProposte(b); }).catch((x) => setErrore(x.message));
-  useEffect(() => { carica(); }, []);
+  useAggiorna(carica);
   const azione = async (path) => {
     try { await api(path, {}); setErrore(''); } catch (x) { setErrore(x.message); }
     await carica();

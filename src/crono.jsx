@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
+import { useAggiorna } from './aggiorna.js';
 import { Pannello, Colonne } from './ui.jsx';
 
 const STATI = ['da fare', 'in corso', 'finita'];
@@ -15,10 +16,9 @@ export default function Crono({ cantiere, api }) {
   const [attesa, setAttesa] = useState(false);
   const base = `/cantieri/${cantiere}/fasi`;
   const carica = () => api(base).then(setFasi).catch((x) => setErrore(x.message));
-  useEffect(() => { carica(); }, [cantiere]);
 
   const leggiContatti = () => api(`/cantieri/${cantiere}/contatti`).then(setContatti).catch((x) => setErrore(x.message));
-  useEffect(() => { leggiContatti(); }, [cantiere]);
+  useAggiorna(() => { carica(); leggiContatti(); }, cantiere);
   const [nuovoNome, setNuovoNome] = useState(false);
   const apri = (f) => { setErrore(''); setForm(f); setNuovoNome(false); setAperto(true); };
   const chiudi = () => { setForm({}); setNuovoNome(false); setAperto(false); };

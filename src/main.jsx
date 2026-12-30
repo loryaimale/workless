@@ -1,12 +1,15 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
+import { useAggiorna, occupato, ricorda, ricordato } from './aggiorna.js';
 import { leggiVcard, numero } from './vcard.js';
 import Crono from './crono.jsx';
 import Acquisti, { Prodotti } from './acquisti.jsx';
 import { Icona, Pannello, Colonne } from './ui.jsx';
 
-async function api(path, body) {
+const api = (path, body) => (body ? occupato(() => chiama(path, body)) : chiama(path));
+
+async function chiama(path, body) {
   const r = await fetch('/api' + path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : undefined);
   const d = await r.json().catch(() => ({}));
   // accesso scaduto o disattivato: si torna alla schermata di accesso
@@ -72,8 +75,8 @@ function Allegati({ cantiere }) {
   const [file, setFile] = useState([]);
   const [stato, setStato] = useState('');
   const carica = () => api(`/cantieri/${cantiere}/file`).then(setFile).catch((x) => setStato(x.message));
-  useEffect(() => { carica(); }, [cantiere]);
-  const invia = async (e) => {
+  useAggiorna(carica, cantiere);
+  const invia = (e) => occupato(async () => {
     const input = e.target, scelti = [...input.files];
     let errore = '';
     for (const [i, f] of scelti.entries()) {
@@ -84,7 +87,7 @@ function Allegati({ cantiere }) {
       } catch { errore = `${f.name}: connessione non riuscita`; }
     }
     input.value = ''; setStato(errore); carica();
-  };
+  });
   const elimina = async (f) => {
     if (!window.confirm(`Eliminare «${f.nome}»?`)) return;
     try { await api(`/file/${f.id}/elimina`, {}); carica(); } catch (x) { setStato(x.message); }
@@ -124,7 +127,7 @@ function Contatti({ cantiere }) {
     try { const [a, b] = await Promise.all([api(base), api('/contatti')]); setLista(a); setRubrica(b); }
     catch (x) { setErrore(x.message); }
   };
-  useEffect(() => { carica(); }, [cantiere]);
+  useAggiorna(carica, cantiere);
   const azione = async (path, body, domanda) => {
     if (domanda && !window.confirm(domanda)) return;
     try { await api(path, body); setErrore(''); await carica(); } catch (x) { setErrore(x.message); }
@@ -185,7 +188,7 @@ function Squadra({ cantiere }) {
   const [aperto, setAperto] = useState(false);
   const base = `/cantieri/${cantiere}/squadra`;
   const carica = () => api(base).then(setLista).catch((x) => setErrore(x.message));
-  useEffect(() => { carica(); }, [cantiere]);
+  useAggiorna(carica, cantiere);
   const togli = async (email) => {
     if (!window.confirm(`Togliere ${email} dalla squadra?`)) return;
     try { await api(base + '/togli', { email }); carica(); } catch (x) { setErrore(x.message); }
@@ -219,7 +222,7 @@ function Note({ cantiere }) {
   const [aperto, setAperto] = useState(false);
   const base = `/cantieri/${cantiere}/note`;
   const carica = () => api(base).then(setNote).catch((x) => setErrore(x.message));
-  useEffect(() => { carica(); }, [cantiere]);
+  useAggiorna(carica, cantiere);
   const elimina = async (id) => {
     if (!window.confirm('Eliminare questa nota?')) return;
     try { await api(`${base}/${id}/elimina`, {}); setErrore(''); await carica(); } catch (x) { setErrore(x.message); }
@@ -254,7 +257,7 @@ function Spese({ c, onChange }) {
   const [spese, setSpese] = useState([]);
   const [aperto, setAperto] = useState(false);
   const carica = () => api(`/cantieri/${c.id}/spese`).then(setSpese).catch(() => {});
-  useEffect(() => { carica(); }, [c.id]);
+  useAggiorna(carica, c.id);
   const elimina = async (id) => {
     if (!window.confirm('Eliminare questa spesa?')) return;
     try { await api(`/spese/${id}/elimina`, {}); await carica(); await onChange(); } catch (x) { window.alert(x.message); }
@@ -290,7 +293,8 @@ const SCHEDE = ['Lavori', 'Note', 'Acquisti', 'Spese', 'File', 'Persone'];
 const COLORE = { Lavori: 'text-emerald-700', Note: 'text-teal-700', Acquisti: 'text-orange-700', Spese: 'text-amber-700', File: 'text-sky-700', Persone: 'text-violet-700' };
 
 function Dettaglio({ c, onBack, onChange }) {
-  const [scheda, setScheda] = useState(SCHEDE[0]);
+  const [scheda, setScheda] = useState(() => ricordato('scheda:' + c.id, SCHEDE[0]));
+  useEffect(() => ricorda('scheda:' + c.id, scheda), [c.id, scheda]);
   const [menu, setMenu] = useState(false);
   const destinazione = encodeURIComponent(c.indirizzo || (c.lat != null ? `${c.lat},${c.lng}` : ''));
   const elimina = async () => {
@@ -354,7 +358,7 @@ function Inviti() {
   const [lista, setLista] = useState([]);
   const [errore, setErrore] = useState('');
   const carica = () => api('/inviti/lista').then(setLista).catch((x) => setErrore(x.message));
-  useEffect(() => { carica(); }, []);
+  useAggiorna(carica);
   const togli = async (email) => {
     if (!window.confirm(`Togliere l'invito a ${email}? Non potrà più entrare nell'app.`)) return;
     try { await api('/inviti/elimina', { email }); carica(); } catch (x) { setErrore(x.message); }
@@ -401,7 +405,7 @@ function Rubrica() {
   const [messaggio, setMessaggio] = useState('');
   const [attesa, setAttesa] = useState(false);
   const carica = () => api('/contatti').then(setLista).catch((x) => setMessaggio(x.message));
-  useEffect(() => { carica(); }, []);
+  useAggiorna(carica);
   const trova = (l, q) => l.filter((k) => `${k.nome} ${k.ruolo || ''} ${k.telefono}`.toLowerCase().includes(q.toLowerCase()));
 
   const importa = async (contatti) => {
@@ -463,7 +467,7 @@ function Rubrica() {
         <div className="space-y-3">
           {messaggio && <p role="status" className="text-sm text-stone-600">{messaggio}</p>}
           {anteprima && (
-            <div className="card space-y-3">
+            <div className="card space-y-3" data-occupato>
               <p className="font-semibold">Scegli chi importare ({scelti.size} di {anteprima.length})</p>
               {anteprima.length > 8 && <input placeholder="Cerca nel file" value={filtro} onChange={(e) => setFiltro(e.target.value)} />}
               <ul className="max-h-72 divide-y divide-stone-100 overflow-y-auto">
@@ -496,14 +500,15 @@ function Rubrica() {
 }
 
 function Cantieri({ nome, admin, onExit }) {
-  const [pagina, setPagina] = useState('cantieri');
+  const [pagina, setPagina] = useState(() => ricordato('pagina', 'cantieri'));
   const [lista, setLista] = useState(null);
-  const [id, setId] = useState(null);
+  const [id, setId] = useState(() => ricordato('cantiere', null));
+  useEffect(() => { ricorda('pagina', pagina); ricorda('cantiere', id); }, [pagina, id]);
   const [nuovo, setNuovo] = useState(false);
   const [cerca, setCerca] = useState('');
   const [pos, setPos] = useState(null);
   const carica = () => api('/cantieri').then(setLista).catch(() => {});
-  useEffect(() => { carica(); }, []);
+  useAggiorna(carica);
   const scelto = lista?.find((c) => c.id === id);
   const vai = (p) => { setPagina(p); setId(null); window.scrollTo(0, 0); };
   const [cercoVia, setCercoVia] = useState('');
@@ -587,6 +592,6 @@ function App() {
     return () => { window.removeEventListener('uscito', fuori); document.removeEventListener('visibilitychange', controlla); };
   }, []);
   if (io === undefined) return null;
-  return io ? <Cantieri nome={io.nome} admin={io.admin} onExit={async () => { try { await api('/esci', {}); setIo(null); } catch (x) { window.alert(x.message); } }} /> : <Accesso onOk={() => api('/io').then(setIo)} />;
+  return io ? <Cantieri nome={io.nome} admin={io.admin} onExit={async () => { try { await api('/esci', {}); sessionStorage.clear(); setIo(null); } catch (x) { window.alert(x.message); } }} /> : <Accesso onOk={() => api('/io').then(setIo)} />;
 }
 createRoot(document.getElementById('root')).render(<App />);
