@@ -17,7 +17,7 @@ const coord = (v, max) => (typeof v === 'number' && Math.abs(v) <= max ? v : nul
 
 const MB = 1024 * 1024;
 const TIPI = ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif', 'application/pdf'];
-const caricamento = (c) => c.req.method === 'POST' && /^\/api\/cantieri\/[^/]+\/file$/.test(c.req.path);
+const caricamento = (c) => c.req.method === 'POST' && /^\/api\/(cantieri|clienti)\/[^/]+\/file$/.test(c.req.path);
 const piccolo = bodyLimit({ maxSize: 10 * 1024 });
 app.use('*', (c, next) => (caricamento(c) ? next() : piccolo(c, next)));
 app.use('*', async (c, next) => {
@@ -202,27 +202,32 @@ app.get('/cantieri/:id/file', async (c) => {
   const { results } = await c.env.DB.prepare('SELECT id, nome, tipo, autore_id FROM allegati WHERE cantiere_id=? ORDER BY data DESC').bind(k.id).all();
   return c.json(results.map((f) => ({ ...f, puo: puo(c, k, f.autore_id) })));
 });
-app.post('/cantieri/:id/file', async (c) => {
-  if (!(await mio(c))) return c.json({ error: 'Cantiere non trovato' }, 404);
+// controlla e salva il file su R2; la riga nel database la scrive chi chiama
+async function riceviFile(c) {
   const tipo = c.req.header('Content-Type') || '';
-  if (!TIPI.includes(tipo)) return c.json({ error: 'Puoi caricare solo foto e PDF' }, 415);
-  const troppo = () => c.json({ error: 'File troppo grande: massimo 10 MB' }, 413);
+  if (!TIPI.includes(tipo)) return { risposta: c.json({ error: 'Puoi caricare solo foto e PDF' }, 415) };
+  const troppo = () => ({ risposta: c.json({ error: 'File troppo grande: massimo 10 MB' }, 413) });
   if (Number(c.req.header('Content-Length')) > 10 * MB) return troppo();
   const dati = await c.req.arrayBuffer();
   if (dati.byteLength > 10 * MB) return troppo();
   // tetto totale sotto i 10 GB gratuiti di R2
-  const { tot } = await c.env.DB.prepare('SELECT COALESCE(SUM(dimensione),0) tot FROM allegati').first();
-  if (tot + dati.byteLength > 9 * 1024 * MB) return c.json({ error: 'Spazio di archiviazione esaurito' }, 507);
+  const { tot } = await c.env.DB.prepare('SELECT COALESCE(SUM(dimensione),0) tot FROM (SELECT dimensione FROM allegati UNION ALL SELECT dimensione FROM clienti_file)').first();
+  if (tot + dati.byteLength > 9 * 1024 * MB) return { risposta: c.json({ error: 'Spazio di archiviazione esaurito' }, 507) };
   let nome = 'file';
   try { nome = testo(decodeURIComponent(c.req.header('X-Nome-File')), 150) || nome; } catch {}
   const id = crypto.randomUUID();
   await c.env.FILE.put(id, dati);
-  await c.env.DB.prepare('INSERT INTO allegati (autore_id,id,cantiere_id,nome,tipo,dimensione,data) VALUES (?,?,?,?,?,?,?)').bind(c.get('utente').id, id, c.req.param('id'), nome, tipo, dati.byteLength, Date.now()).run();
+  return { id, nome, tipo, dimensione: dati.byteLength };
+}
+app.post('/cantieri/:id/file', async (c) => {
+  if (!(await mio(c))) return c.json({ error: 'Cantiere non trovato' }, 404);
+  const f = await riceviFile(c);
+  if (f.risposta) return f.risposta;
+  await c.env.DB.prepare('INSERT INTO allegati (autore_id,id,cantiere_id,nome,tipo,dimensione,data) VALUES (?,?,?,?,?,?,?)').bind(c.get('utente').id, f.id, c.req.param('id'), f.nome, f.tipo, f.dimensione, Date.now()).run();
   return c.json({ ok: true });
 });
 const mioFile = (c) => c.env.DB.prepare(`SELECT a.*, ${GESTISCE} FROM allegati a JOIN cantieri c ON c.id=a.cantiere_id WHERE a.id=?3 AND (?5 OR ${ACCESSO})`).bind(...parametri(c, c.req.param('id'))).first();
-app.get('/file/:id', async (c) => {
-  const f = await mioFile(c);
+async function inviaFile(c, f) {
   const o = f && await c.env.FILE.get(f.id);
   if (!o) return c.json({ error: 'File non trovato' }, 404);
   const inLinea = ['image/jpeg', 'image/png', 'image/webp'].includes(f.tipo);
@@ -232,7 +237,8 @@ app.get('/file/:id', async (c) => {
     'X-Content-Type-Options': 'nosniff',
     'Content-Security-Policy': "default-src 'none'; sandbox",
   });
-});
+}
+app.get('/file/:id', async (c) => inviaFile(c, await mioFile(c)));
 app.post('/file/:id/elimina', async (c) => {
   const f = await mioFile(c);
   if (!f || !puo(c, f, f.autore_id)) return c.json({ error: 'File non trovato' }, 404);
@@ -545,6 +551,81 @@ app.post('/aiuto/:id/risolto', soloAdmin, async (c) => {
 });
 app.post('/aiuto/:id/elimina', soloAdmin, async (c) => {
   await c.env.DB.prepare('DELETE FROM messaggi WHERE id=?').bind(c.req.param('id')).run();
+  return c.json({ ok: true });
+});
+
+// ---- clienti (CRM): ufficio, amministrazione e admin ----
+const STATI_CLIENTE = ['Nuovo contatto', 'Preventivo inviato', 'Accettato', 'Perso'];
+app.use('/clienti/*', async (c, next) => {
+  if (c.get('ruolo') === 'operaio') return c.json({ error: 'Non autorizzato' }, 403);
+  await next();
+});
+function campiCliente(b) {
+  const k = { nome: testo(b.nome, 80), telefono: testo(b.telefono, 30), email: testo(b.email), indirizzo: testo(b.indirizzo, 200), note: testo(b.note, 2000), stato: b.stato || STATI_CLIENTE[0], richiamare: testo(b.richiamare, 10) };
+  if (!k.nome) return { errore: 'Scrivi il nome del cliente' };
+  if (k.telefono && !/^\+?[0-9 ().\/-]{5,}$/.test(k.telefono)) return { errore: 'Numero di telefono non valido' };
+  if (k.email && !/^\S+@\S+\.\S+$/.test(k.email)) return { errore: 'Email non valida' };
+  if (!STATI_CLIENTE.includes(k.stato) || (k.richiamare && !dataValida(k.richiamare))) return { errore: 'Controlla stato e data' };
+  return { valori: [k.nome, k.telefono, k.email, k.indirizzo, k.note, k.stato, k.richiamare] };
+}
+const unCliente = (c) => c.env.DB.prepare('SELECT * FROM clienti WHERE id=?').bind(c.req.param('id')).first();
+app.get('/clienti', async (c) => {
+  // il collegamento al cantiere vale solo finché il cantiere esiste
+  const { results } = await c.env.DB.prepare('SELECT k.*, q.id cantiere_id FROM clienti k LEFT JOIN cantieri q ON q.id=k.cantiere_id ORDER BY k.nome COLLATE NOCASE').all();
+  const elimina = c.get('ruolo') === 'admin';
+  return c.json(results.map((k) => ({ ...k, elimina })));
+});
+app.post('/clienti', async (c) => {
+  const { valori, errore } = campiCliente(await corpo(c));
+  if (errore) return c.json({ error: errore }, 400);
+  await c.env.DB.prepare('INSERT INTO clienti (nome,telefono,email,indirizzo,note,stato,richiamare,id,autore_id,data) VALUES (?,?,?,?,?,?,?,?,?,?)').bind(...valori, crypto.randomUUID(), c.get('utente').id, Date.now()).run();
+  return c.json({ ok: true });
+});
+app.post('/clienti/:id', async (c) => {
+  const { valori, errore } = campiCliente(await corpo(c));
+  if (errore) return c.json({ error: errore }, 400);
+  await c.env.DB.prepare('UPDATE clienti SET nome=?, telefono=?, email=?, indirizzo=?, note=?, stato=?, richiamare=? WHERE id=?').bind(...valori, c.req.param('id')).run();
+  return c.json({ ok: true });
+});
+app.post('/clienti/:id/elimina', soloAdmin, async (c) => {
+  const id = c.req.param('id');
+  const { results } = await c.env.DB.prepare('SELECT id FROM clienti_file WHERE cliente_id=?').bind(id).all();
+  for (let i = 0; i < results.length; i += 1000) await c.env.FILE.delete(results.slice(i, i + 1000).map((f) => f.id));
+  await c.env.DB.batch([c.env.DB.prepare('DELETE FROM clienti_file WHERE cliente_id=?').bind(id), c.env.DB.prepare('DELETE FROM clienti WHERE id=?').bind(id)]);
+  return c.json({ ok: true });
+});
+app.post('/clienti/:id/cantiere', async (c) => {
+  const k = await unCliente(c), budget = centesimi((await corpo(c)).budget);
+  if (!k) return c.json({ error: 'Cliente non trovato' }, 404);
+  if (budget === null) return c.json({ error: 'Controlla il budget' }, 400);
+  const id = crypto.randomUUID();
+  // in un colpo solo: due tocchi ravvicinati non creano due cantieri
+  const [r] = await c.env.DB.batch([
+    c.env.DB.prepare('INSERT INTO cantieri SELECT ?1,?2,nome,indirizzo,NULL,NULL,?3 FROM clienti WHERE id=?4 AND NOT EXISTS (SELECT 1 FROM cantieri q WHERE q.id=clienti.cantiere_id)').bind(id, c.get('utente').id, budget, k.id),
+    c.env.DB.prepare("UPDATE clienti SET cantiere_id=?1, stato='Accettato', richiamare='' WHERE id=?2 AND EXISTS (SELECT 1 FROM cantieri WHERE id=?1)").bind(id, k.id),
+  ]);
+  if (!r.meta.changes) return c.json({ error: 'Il cantiere di questo cliente esiste già' }, 409);
+  return c.json({ ok: true });
+});
+
+app.get('/clienti/:id/file', async (c) => {
+  const { results } = await c.env.DB.prepare('SELECT id, nome, tipo, autore_id FROM clienti_file WHERE cliente_id=? ORDER BY data DESC').bind(c.req.param('id')).all();
+  return c.json(results.map((f) => ({ ...f, puo: !!chi(c).controlla || f.autore_id === c.get('utente').id })));
+});
+app.post('/clienti/:id/file', async (c) => {
+  if (!(await unCliente(c))) return c.json({ error: 'Cliente non trovato' }, 404);
+  const f = await riceviFile(c);
+  if (f.risposta) return f.risposta;
+  await c.env.DB.prepare('INSERT INTO clienti_file (id,cliente_id,nome,tipo,dimensione,data,autore_id) VALUES (?,?,?,?,?,?,?)').bind(f.id, c.req.param('id'), f.nome, f.tipo, f.dimensione, Date.now(), c.get('utente').id).run();
+  return c.json({ ok: true });
+});
+const fileCliente = (c) => c.env.DB.prepare('SELECT * FROM clienti_file WHERE id=? AND cliente_id=?').bind(c.req.param('file'), c.req.param('id')).first();
+app.get('/clienti/:id/file/:file', async (c) => inviaFile(c, await fileCliente(c)));
+app.post('/clienti/:id/file/:file/elimina', async (c) => {
+  const f = await fileCliente(c);
+  if (!f || !(chi(c).controlla || f.autore_id === c.get('utente').id)) return c.json({ error: 'File non trovato' }, 404);
+  await c.env.FILE.delete(f.id);
+  await c.env.DB.prepare('DELETE FROM clienti_file WHERE id=?').bind(f.id).run();
   return c.json({ ok: true });
 });
 

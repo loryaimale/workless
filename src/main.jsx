@@ -6,6 +6,7 @@ import { leggiVcard, numero } from './vcard.js';
 import Crono from './crono.jsx';
 import Acquisti, { Prodotti } from './acquisti.jsx';
 import Aiuto from './aiuto.jsx';
+import Clienti from './clienti.jsx';
 import { Icona, Pannello, Colonne } from './ui.jsx';
 import { conferma } from './conferma.js';
 
@@ -535,17 +536,34 @@ function Cantieri({ nome, admin, ruolo, onExit }) {
       catch { campo.value = `${punto.lat.toFixed(6)}, ${punto.lng.toFixed(6)}`; setCercoVia('Via non trovata: ho scritto le coordinate.'); }
     }, () => setCercoVia('Posizione non disponibile: controlla i permessi del browser.'), { enableHighAccuracy: true, timeout: 15000 });
   };
-  const voci = [['cantieri', 'Cantieri'], ['rubrica', 'Rubrica'], ...(admin ? [['prodotti', 'Prodotti'], ['inviti', 'Inviti']] : []), ['aiuto', 'Aiuto'], ['profilo', 'Profilo']];
+  const ufficio = ruolo !== 'operaio';
+  const voci = [['cantieri', 'Cantieri'], ...(ufficio ? [['clienti', 'Clienti']] : []), ['rubrica', 'Rubrica'], ...(admin ? [['prodotti', 'Prodotti'], ['inviti', 'Inviti']] : []), ['aiuto', 'Aiuto'], ['profilo', 'Profilo']];
+  // sul telefono, con i clienti, le voci meno usate stanno dentro "Altro"
+  const principali = ['cantieri', 'clienti'];
+  const secondarie = voci.filter(([p]) => !principali.includes(p));
+  const inAltro = (p) => ufficio && !principali.includes(p);
+  const pallino = (etichetta) => <span aria-label={etichetta} className="absolute -right-3 -top-1 min-w-4 rounded-full bg-red-600 px-1 text-center text-[10px] font-bold leading-4 text-white">{nuovi}</span>;
+  const stileVoce = (attiva) => `flex-1 cursor-pointer flex-col items-center gap-0.5 py-2 text-xs md:flex-none md:flex-row md:gap-3 md:rounded-xl md:px-3 md:py-3 md:text-base ${attiva ? 'font-semibold text-amber-700 md:bg-amber-100 md:text-amber-950' : 'text-stone-500 md:hover:bg-stone-100'}`;
   const trovati = (lista || []).filter((c) => `${c.nome} ${c.indirizzo || ''}`.toLowerCase().includes(cerca.trim().toLowerCase()));
   return (
     <div className="md:flex">
       <nav className="fixed inset-x-0 bottom-0 z-20 flex justify-around border-t border-stone-200 bg-white pb-[env(safe-area-inset-bottom)] md:sticky md:top-0 md:h-screen md:w-52 md:shrink-0 md:flex-col md:justify-start md:gap-1 md:border-r md:border-t-0 md:p-3">
         <p className="hidden px-3 py-2 text-2xl font-bold text-amber-500 md:block">WorkLess</p>
         {voci.map(([p, testo]) => (
-          <button key={p} onClick={() => vai(p)} aria-current={pagina === p ? 'page' : undefined} className={`flex flex-1 cursor-pointer flex-col items-center gap-0.5 py-2 text-xs md:flex-none md:flex-row md:gap-3 md:rounded-xl md:px-3 md:py-3 md:text-base ${pagina === p ? 'font-semibold text-amber-700 md:bg-amber-100 md:text-amber-950' : 'text-stone-500 md:hover:bg-stone-100'} ${p === 'profilo' ? 'md:mt-auto' : ''}`}><span className="relative"><Icona nome={p} />{p === 'aiuto' && nuovi > 0 && <span aria-label={`${nuovi} nuovi`} className="absolute -right-3 -top-1 min-w-4 rounded-full bg-red-600 px-1 text-center text-[10px] font-bold leading-4 text-white">{nuovi}</span>}</span>{testo}</button>
+          <button key={p} onClick={() => vai(p)} aria-current={pagina === p ? 'page' : undefined} className={`${inAltro(p) ? 'hidden md:flex' : 'flex'} ${stileVoce(pagina === p)} ${p === 'profilo' ? 'md:mt-auto' : ''}`}><span className="relative"><Icona nome={p} />{p === 'aiuto' && nuovi > 0 && pallino(`${nuovi} nuovi`)}</span>{testo}</button>
         ))}
+        {ufficio && <button onClick={() => vai('altro')} aria-current={pagina === 'altro' ? 'page' : undefined} className={`flex md:hidden ${stileVoce(pagina === 'altro' || inAltro(pagina))}`}><span className="relative"><Icona nome="altro" />{nuovi > 0 && pallino(`${nuovi} nuovi messaggi`)}</span>Altro</button>}
       </nav>
       <main className="mx-auto w-full min-w-0 max-w-5xl px-4 pb-40 pt-4 md:px-8 md:pb-10 md:pt-6">
+        {pagina === 'altro' && (
+          <div className="space-y-3">
+            <h2 className="text-2xl font-bold">Altro</h2>
+            {secondarie.map(([p, testo]) => (
+              <button key={p} onClick={() => vai(p)} className="card flex w-full cursor-pointer items-center gap-4 text-left text-lg font-semibold"><span className="text-amber-700"><Icona nome={p} /></span>{testo}{p === 'aiuto' && nuovi > 0 && <span className="ml-auto rounded-full bg-red-600 px-2 text-sm text-white">{nuovi}</span>}</button>
+            ))}
+          </div>
+        )}
+        {pagina === 'clienti' && ufficio && <Clienti api={api} Form={Form} apriCantiere={async (cid) => { await carica(); setPagina('cantieri'); setId(cid); window.scrollTo(0, 0); }} />}
         {pagina === 'rubrica' && <Rubrica />}
         {pagina === 'inviti' && <Inviti />}
         {pagina === 'prodotti' && <Prodotti api={api} Form={Form} />}
