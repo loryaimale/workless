@@ -8,10 +8,11 @@ import Acquisti, { Prodotti } from './acquisti.jsx';
 import Aiuto from './aiuto.jsx';
 import Clienti from './clienti.jsx';
 import Preventivi from './preventivi.jsx';
+import Aziende from './aziende.jsx';
 import { Icona, Pannello, Colonne } from './ui.jsx';
 import { conferma } from './conferma.js';
 
-const RUOLI = { operaio: 'Operaio', ufficio: 'Ufficio', amministrazione: 'Amministrazione', admin: 'Admin' };
+const RUOLI = { operaio: 'Operaio', ufficio: 'Ufficio', amministrazione: 'Amministrazione', responsabile: 'Responsabile', admin: 'Host' };
 const SceltaRuolo = (props) => <select name="ruolo" aria-label="Ruolo" {...props}>{['operaio', 'ufficio', 'amministrazione'].map((r) => <option key={r} value={r}>{RUOLI[r]}</option>)}</select>;
 
 const api = (path, body) => (body ? occupato(() => chiama(path, body)) : chiama(path));
@@ -391,9 +392,9 @@ function Inviti() {
               <li key={i.email} className="card space-y-3">
                 <div className="flex items-center justify-between gap-3">
                   <div className="min-w-0"><p className="truncate font-medium">{i.email}</p><p className="text-sm text-stone-500">{i.iscritto ? 'Già registrato' : 'In attesa'}</p></div>
-                  <button onClick={() => togli(i.email)} className="pericolo">Togli</button>
+                  {i.ruolo === 'responsabile' ? <span className="text-sm font-semibold text-stone-500">Responsabile</span> : <button onClick={() => togli(i.email)} className="pericolo">Togli</button>}
                 </div>
-                <label className="flex items-center gap-3 text-sm">Ruolo<SceltaRuolo value={i.ruolo} onChange={async (e) => { try { await api('/inviti/ruolo', { email: i.email, ruolo: e.target.value }); setErrore(''); } catch (x) { setErrore(x.message); } carica(); }} /></label>
+                {i.ruolo !== 'responsabile' && <label className="flex items-center gap-3 text-sm">Ruolo<SceltaRuolo value={i.ruolo} onChange={async (e) => { try { await api('/inviti/ruolo', { email: i.email, ruolo: e.target.value }); setErrore(''); } catch (x) { setErrore(x.message); } carica(); }} /></label>}
                 {!i.iscritto && i.codice && <LinkInvito email={i.email} codice={i.codice} />}
               </li>
             ))}
@@ -510,7 +511,7 @@ function Rubrica() {
   );
 }
 
-function Cantieri({ nome, admin, ruolo, onExit }) {
+function Cantieri({ nome, admin, host, azienda, ruolo, onExit }) {
   const [pagina, setPagina] = useState(() => ricordato('pagina', 'cantieri'));
   const [lista, setLista] = useState(null);
   const [id, setId] = useState(() => ricordato('cantiere', null));
@@ -539,7 +540,7 @@ function Cantieri({ nome, admin, ruolo, onExit }) {
   };
   const ufficio = ruolo !== 'operaio';
   const apriCantiere = async (cid) => { await carica(); setPagina('cantieri'); setId(cid); window.scrollTo(0, 0); };
-  const voci = [['cantieri', 'Cantieri'], ...(ufficio ? [['clienti', 'Clienti'], ['preventivi', 'Preventivi']] : []), ['rubrica', 'Rubrica'], ...(admin ? [['prodotti', 'Prodotti'], ['inviti', 'Inviti']] : []), ['aiuto', 'Aiuto'], ['profilo', 'Profilo']];
+  const voci = [['cantieri', 'Cantieri'], ...(ufficio ? [['clienti', 'Clienti'], ['preventivi', 'Preventivi']] : []), ['rubrica', 'Rubrica'], ...(admin ? [['prodotti', 'Prodotti'], ['inviti', 'Inviti']] : []), ...(host ? [['aziende', 'Aziende']] : []), ['aiuto', 'Aiuto'], ['profilo', 'Profilo']];
   // sul telefono, con i clienti, le voci meno usate stanno dentro "Altro"
   const principali = ['cantieri', 'clienti', 'preventivi'];
   const secondarie = voci.filter(([p]) => !principali.includes(p));
@@ -568,13 +569,14 @@ function Cantieri({ nome, admin, ruolo, onExit }) {
         {pagina === 'clienti' && ufficio && <Clienti api={api} Form={Form} apriCantiere={apriCantiere} />}
         {pagina === 'preventivi' && ufficio && <Preventivi api={api} Form={Form} apriCantiere={apriCantiere} />}
         {pagina === 'rubrica' && <Rubrica />}
-        {pagina === 'inviti' && <Inviti />}
+        {pagina === 'inviti' && admin && <Inviti />}
+        {pagina === 'aziende' && host && <Aziende api={api} Form={Form} LinkInvito={LinkInvito} />}
         {pagina === 'prodotti' && <Prodotti api={api} Form={Form} />}
-        {pagina === 'aiuto' && <Aiuto admin={admin} api={api} Form={Form} onLetti={contaNuovi} />}
+        {pagina === 'aiuto' && <Aiuto admin={host} api={api} Form={Form} onLetti={contaNuovi} />}
         {pagina === 'profilo' && (
           <div className="max-w-md space-y-4">
             <h2 className="text-2xl font-bold">Profilo</h2>
-            <div className="card space-y-4"><p>Ciao <span className="font-semibold">{nome}</span><span className="block text-sm text-stone-500">Ruolo: {RUOLI[ruolo]}</span></p><button onClick={onExit} className="btn2 w-full !py-3">Esci dall’account</button></div>
+            <div className="card space-y-4"><p>Ciao <span className="font-semibold">{nome}</span><span className="block text-sm text-stone-500">Ruolo: {RUOLI[ruolo]}</span>{azienda && <span className="block text-sm text-stone-500">Azienda: {azienda}</span>}</p><button onClick={onExit} className="btn2 w-full !py-3">Esci dall’account</button></div>
           </div>
         )}
         {pagina === 'cantieri' && (scelto ? <Dettaglio key={scelto.id} c={scelto} onBack={() => setId(null)} onChange={carica} /> : (
@@ -628,6 +630,6 @@ function App() {
   // il ruolo può cambiare mentre l'app è aperta
   useAggiorna(() => { api('/io').then(setIo).catch(() => {}); });
   if (io === undefined) return null;
-  return io ? <Cantieri nome={io.nome} admin={io.admin} ruolo={io.ruolo} onExit={async () => { try { await api('/esci', {}); sessionStorage.clear(); setIo(null); } catch (x) { window.alert(x.message); } }} /> : <Accesso onOk={() => api('/io').then(setIo)} />;
+  return io ? <Cantieri nome={io.nome} admin={io.admin} host={io.host} azienda={io.azienda} ruolo={io.ruolo} onExit={async () => { try { await api('/esci', {}); sessionStorage.clear(); setIo(null); } catch (x) { window.alert(x.message); } }} /> : <Accesso onOk={() => api('/io').then(setIo)} />;
 }
 createRoot(document.getElementById('root')).render(<App />);

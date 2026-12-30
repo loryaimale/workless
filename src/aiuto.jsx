@@ -38,7 +38,7 @@ export default function Aiuto({ admin, api, Form, onLetti }) {
         {(lista || []).map((m) => (
           <li key={m.id} className={`card space-y-2 ${m.nuovo ? '!border-amber-400' : ''}`}>
             <div className="flex flex-wrap items-baseline justify-between gap-x-3">
-              <span className="min-w-0 break-words font-semibold">{admin ? m.autore : 'Tu'}{admin && <span className="block break-all text-xs font-normal text-stone-500">{m.email}</span>}</span>
+              <span className="min-w-0 break-words font-semibold">{admin ? m.autore : 'Tu'}{admin && <span className="block break-all text-xs font-normal text-stone-500">{m.email}{m.azienda && ` · ${m.azienda}`}</span>}</span>
               <span className="text-xs text-stone-500">{quando(m.data)}</span>
             </div>
             <p className="whitespace-pre-wrap break-words">{m.testo}</p>

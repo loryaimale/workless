@@ -44,13 +44,23 @@ async function limita(c, chiave) {
   const r = await c.env.DB.prepare('INSERT INTO tentativi SELECT ?1, ?2 WHERE (SELECT COUNT(*) FROM tentativi WHERE chiave=?1 AND quando>?3) < 10').bind(chiave, Date.now(), da).run();
   return !r.meta.changes;
 }
-// può usare l'app l'amministratore oppure chi è ancora nell'elenco degli inviti
-const autorizzato = async (c, email) => amministratore(c, email) || !!(await c.env.DB.prepare('SELECT 1 x FROM inviti WHERE email=?').bind(email).first());
+// EMAIL_AMMESSE è l'Host: gestisce le aziende e lavora nella propria ('prima')
 const RUOLI = ['operaio', 'ufficio', 'amministrazione'];
-// null se la persona non può entrare
-const ruoloDi = async (c, email) => amministratore(c, email) ? 'admin' : (await c.env.DB.prepare('SELECT ruolo FROM inviti WHERE email=?').bind(email).first())?.ruolo || null;
-// crea l'invito; a chi non ha un account serve il codice contenuto nel link
-const invita = (c, email) => c.env.DB.prepare('INSERT OR IGNORE INTO inviti (email,data,codice) VALUES (?1,?2,CASE WHEN EXISTS (SELECT 1 FROM utenti WHERE email=?1) THEN NULL ELSE ?3 END)').bind(email, Date.now(), rnd(16)).run();
+const MIA = 'prima';
+// ruolo e azienda della persona, oppure null se non può entrare (invito tolto o azienda sospesa)
+async function accessoDi(c, email) {
+  if (amministratore(c, email)) return { ruolo: 'admin', azienda: MIA };
+  const i = await c.env.DB.prepare('SELECT i.ruolo, i.azienda_id azienda FROM inviti i JOIN aziende a ON a.id=i.azienda_id WHERE i.email=? AND a.attiva=1').bind(email).first();
+  return i || null;
+}
+// crea l'invito; a chi non ha un account serve il codice contenuto nel link.
+// Falso se l'email appartiene già a un'altra azienda (una email, una azienda)
+async function invita(c, email, azienda) {
+  if (amministratore(c, email)) return false;
+  await c.env.DB.prepare('INSERT OR IGNORE INTO inviti (email,data,codice,azienda_id) VALUES (?1,?2,CASE WHEN EXISTS (SELECT 1 FROM utenti WHERE email=?1) THEN NULL ELSE ?3 END,?4)').bind(email, Date.now(), rnd(16), azienda).run();
+  return !!(await c.env.DB.prepare('SELECT 1 x FROM inviti WHERE email=? AND azienda_id=?').bind(email, azienda).first());
+}
+const ALTRA = 'Questa email non si può invitare: è già usata altrove';
 async function apriSessione(c, utenteId) {
   const token = rnd(32);
   await c.env.DB.prepare('INSERT INTO sessioni VALUES (?,?,?)').bind(await sha(token), utenteId, Date.now() + 30 * 864e5).run();
@@ -62,7 +72,7 @@ app.post('/registrati', async (c) => {
   const nome = testo(b.nome, 60), email = testo(b.email).toLowerCase(), password = typeof b.password === 'string' ? b.password : '';
   if (!nome || !/^\S+@\S+\.\S+$/.test(email) || password.length < 10 || password.length > 128) return c.json({ error: 'Inserisci nome, email valida e una password di almeno 10 caratteri' }, 400);
   if (await limita(c, 'reg:' + (c.req.header('CF-Connecting-IP') || 'locale'))) return c.json({ error: 'Troppi tentativi, riprova tra 15 minuti' }, 429);
-  if (!amministratore(c, email) && !(await c.env.DB.prepare('SELECT 1 x FROM inviti WHERE email=? AND codice=?').bind(email, testo(b.codice, 64)).first())) return c.json({ error: 'Per registrarti apri il link di invito che hai ricevuto, oppure chiedine uno nuovo' }, 403);
+  if (!amministratore(c, email) && !(await c.env.DB.prepare('SELECT 1 x FROM inviti i JOIN aziende a ON a.id=i.azienda_id WHERE i.email=? AND i.codice=? AND a.attiva=1').bind(email, testo(b.codice, 64)).first())) return c.json({ error: 'Per registrarti apri il link di invito che hai ricevuto, oppure chiedine uno nuovo' }, 403);
   const id = crypto.randomUUID(), sale = rnd(16);
   const r = await c.env.DB.prepare('INSERT OR IGNORE INTO utenti VALUES (?,?,?,?,?)').bind(id, nome, email, await hashPassword(password, sale), sale).run();
   if (!r.meta.changes) return c.json({ error: 'Registrazione non riuscita. Hai già un account?' }, 409);
@@ -78,7 +88,7 @@ app.post('/accedi', async (c) => {
   const u = await c.env.DB.prepare('SELECT * FROM utenti WHERE email=?').bind(email).first();
   const h = await hashPassword(String(b.password || '').slice(0, 128), u?.sale || 'nessuno');
   if (!u || h !== u.hash) return c.json({ error: 'Email o password errate' }, 401);
-  if (!(await autorizzato(c, u.email))) return c.json({ error: 'Il tuo accesso è stato disattivato' }, 403);
+  if (!(await accessoDi(c, u.email))) return c.json({ error: 'Il tuo accesso è stato disattivato' }, 403);
   await apriSessione(c, u.id);
   return c.json({ nome: u.nome });
 });
@@ -86,13 +96,21 @@ app.post('/accedi', async (c) => {
 app.use('*', async (c, next) => {
   const token = getCookie(c, 'sessione');
   const u = token && await c.env.DB.prepare('SELECT u.id, u.nome, u.email FROM sessioni s JOIN utenti u ON u.id=s.utente_id WHERE s.token=? AND s.scade>?').bind(await sha(token), Date.now()).first();
-  const ruolo = u && await ruoloDi(c, u.email);
-  if (!ruolo) return c.json({ error: 'Accedi per continuare' }, 401);
+  const a = u && await accessoDi(c, u.email);
+  if (!a) return c.json({ error: 'Accedi per continuare' }, 401);
   c.set('utente', u);
-  c.set('ruolo', ruolo);
+  c.set('ruolo', a.ruolo);
+  c.set('azienda', a.azienda);
   await next();
 });
-app.get('/io', (c) => c.json({ nome: c.get('utente').nome, admin: c.get('ruolo') === 'admin', ruolo: c.get('ruolo') }));
+// capo: comanda nella propria azienda (l'Host nella sua, il responsabile nelle altre)
+const host = (c) => c.get('ruolo') === 'admin';
+const capo = (c) => host(c) || c.get('ruolo') === 'responsabile';
+const az = (c) => c.get('azienda');
+app.get('/io', async (c) => {
+  const a = await c.env.DB.prepare('SELECT nome FROM aziende WHERE id=?').bind(az(c)).first();
+  return c.json({ nome: c.get('utente').nome, admin: capo(c), host: host(c), ruolo: c.get('ruolo'), azienda: a?.nome || '' });
+});
 
 // dalle coordinate alla via, tramite OpenStreetMap (Nominatim)
 app.post('/indirizzo', async (c) => {
@@ -113,61 +131,121 @@ app.post('/indirizzo', async (c) => {
 });
 
 app.use('/inviti/*', async (c, next) => {
-  if (!amministratore(c, c.get('utente').email)) return c.json({ error: 'Non autorizzato' }, 403);
+  if (!capo(c)) return c.json({ error: 'Non autorizzato' }, 403);
   await next();
 });
 app.get('/inviti/lista', async (c) => {
-  const { results } = await c.env.DB.prepare('SELECT i.email, i.codice, i.ruolo, u.id IS NOT NULL iscritto FROM inviti i LEFT JOIN utenti u ON u.email=i.email ORDER BY i.email').all();
+  const { results } = await c.env.DB.prepare('SELECT i.email, i.codice, i.ruolo, u.id IS NOT NULL iscritto FROM inviti i LEFT JOIN utenti u ON u.email=i.email WHERE i.azienda_id=? ORDER BY i.email').bind(az(c)).all();
   return c.json(results.filter((i) => !amministratore(c, i.email)));
 });
+// i responsabili li gestisce solo l'Host, dalla pagina Aziende
+const NON_CAPI = "email=? AND azienda_id=? AND ruolo<>'responsabile'";
 app.post('/inviti/aggiungi', async (c) => {
   const b = await c.req.json().catch(() => ({}));
   const email = testo(b.email).toLowerCase();
   if (!/^\S+@\S+\.\S+$/.test(email)) return c.json({ error: 'Email non valida' }, 400);
-  await invita(c, email);
-  if (RUOLI.includes(b.ruolo)) await c.env.DB.prepare('UPDATE inviti SET ruolo=? WHERE email=?').bind(b.ruolo, email).run();
+  if (!(await invita(c, email, az(c)))) return c.json({ error: ALTRA }, 409);
+  if (RUOLI.includes(b.ruolo)) await c.env.DB.prepare(`UPDATE inviti SET ruolo=? WHERE ${NON_CAPI}`).bind(b.ruolo, email, az(c)).run();
   return c.json({ ok: true });
 });
 app.post('/inviti/ruolo', async (c) => {
   const b = await c.req.json().catch(() => ({}));
   if (!RUOLI.includes(b.ruolo)) return c.json({ error: 'Ruolo non valido' }, 400);
-  await c.env.DB.prepare('UPDATE inviti SET ruolo=? WHERE email=?').bind(b.ruolo, testo(b.email).toLowerCase()).run();
+  await c.env.DB.prepare(`UPDATE inviti SET ruolo=? WHERE ${NON_CAPI}`).bind(b.ruolo, testo(b.email).toLowerCase(), az(c)).run();
   return c.json({ ok: true });
 });
+async function togliInvito(c, email, condizione, azienda) {
+  const r = await c.env.DB.prepare(`DELETE FROM inviti WHERE ${condizione}`).bind(email, azienda).run();
+  if (r.meta.changes) await c.env.DB.prepare('DELETE FROM sessioni WHERE utente_id IN (SELECT id FROM utenti WHERE email=?)').bind(email).run();
+}
 app.post('/inviti/elimina', async (c) => {
   const email = testo((await c.req.json().catch(() => ({}))).email).toLowerCase();
-  await c.env.DB.batch([
-    c.env.DB.prepare('DELETE FROM inviti WHERE email=?').bind(email),
-    c.env.DB.prepare('DELETE FROM sessioni WHERE utente_id IN (SELECT id FROM utenti WHERE email=?)').bind(email),
-  ]);
+  await togliInvito(c, email, NON_CAPI, az(c));
   return c.json({ ok: true });
 });
+
+// ---- aziende: solo l'Host, che vede la gestione ma non i dati ----
+app.use('/aziende/*', async (c, next) => {
+  if (!host(c)) return c.json({ error: 'Non autorizzato' }, 403);
+  await next();
+});
+app.get('/aziende/lista', async (c) => {
+  const [a, i] = await c.env.DB.batch([
+    c.env.DB.prepare(`SELECT a.id, a.nome, a.attiva, (SELECT COUNT(*) FROM inviti i WHERE i.azienda_id=a.id) utenti, ${SPAZIO('a.id')} spazio FROM aziende a WHERE a.id<>'prima' ORDER BY a.nome COLLATE NOCASE`),
+    c.env.DB.prepare("SELECT i.azienda_id, i.email, i.codice, u.id IS NOT NULL iscritto FROM inviti i LEFT JOIN utenti u ON u.email=i.email WHERE i.ruolo='responsabile' AND i.azienda_id<>'prima' ORDER BY i.email"),
+  ]);
+  return c.json(a.results.map((x) => ({ ...x, responsabili: i.results.filter((r) => r.azienda_id === x.id) })));
+});
+const emailValida = (e) => /^\S+@\S+\.\S+$/.test(e);
+async function nominaResponsabile(c, email, azienda) {
+  if (!(await invita(c, email, azienda))) return false;
+  await c.env.DB.prepare("UPDATE inviti SET ruolo='responsabile' WHERE email=? AND azienda_id=?").bind(email, azienda).run();
+  return true;
+}
+app.post('/aziende/nuova', async (c) => {
+  const b = await c.req.json().catch(() => ({}));
+  const nome = testo(b.nome, 120), email = testo(b.email).toLowerCase();
+  if (!nome || !emailValida(email)) return c.json({ error: 'Scrivi il nome dell’azienda e l’email del responsabile' }, 400);
+  if (amministratore(c, email) || (await c.env.DB.prepare('SELECT 1 x FROM inviti WHERE email=?').bind(email).first())) return c.json({ error: ALTRA }, 409);
+  const id = crypto.randomUUID();
+  await c.env.DB.prepare('INSERT INTO aziende (id,nome,creata) VALUES (?,?,?)').bind(id, nome, Date.now()).run();
+  await nominaResponsabile(c, email, id);
+  return c.json({ ok: true });
+});
+const altraAzienda = (c) => c.env.DB.prepare("SELECT * FROM aziende WHERE id=? AND id<>'prima'").bind(c.req.param('id')).first();
+app.post('/aziende/:id/stato', async (c) => {
+  const a = await altraAzienda(c);
+  if (!a) return c.json({ error: 'Azienda non trovata' }, 404);
+  const attiva = (await c.req.json().catch(() => ({}))).attiva === true ? 1 : 0;
+  await c.env.DB.prepare('UPDATE aziende SET attiva=? WHERE id=?').bind(attiva, a.id).run();
+  // sospendendo, chi è dentro viene fatto uscire
+  if (!attiva) await c.env.DB.prepare('DELETE FROM sessioni WHERE utente_id IN (SELECT u.id FROM utenti u JOIN inviti i ON i.email=u.email WHERE i.azienda_id=?)').bind(a.id).run();
+  return c.json({ ok: true });
+});
+app.post('/aziende/:id/responsabile', async (c) => {
+  const a = await altraAzienda(c), email = testo((await c.req.json().catch(() => ({}))).email).toLowerCase();
+  if (!a) return c.json({ error: 'Azienda non trovata' }, 404);
+  if (!emailValida(email)) return c.json({ error: 'Email non valida' }, 400);
+  if (!(await nominaResponsabile(c, email, a.id))) return c.json({ error: ALTRA }, 409);
+  return c.json({ ok: true });
+});
+app.post('/aziende/:id/responsabile/togli', async (c) => {
+  const a = await altraAzienda(c), email = testo((await c.req.json().catch(() => ({}))).email).toLowerCase();
+  if (!a) return c.json({ error: 'Azienda non trovata' }, 404);
+  await togliInvito(c, email, "email=? AND azienda_id=? AND ruolo='responsabile'", a.id);
+  return c.json({ ok: true });
+});
+
 app.post('/esci', async (c) => {
   await c.env.DB.prepare('DELETE FROM sessioni WHERE token=?').bind(await sha(getCookie(c, 'sessione'))).run();
   deleteCookie(c, 'sessione', { path: '/', secure: true });
   return c.json({ ok: true });
 });
 
+// byte occupati dai file di un'azienda
+const SPAZIO = (id) => `((SELECT COALESCE(SUM(f.dimensione),0) FROM allegati f JOIN cantieri q ON q.id=f.cantiere_id WHERE q.azienda_id=${id}) + (SELECT COALESCE(SUM(f.dimensione),0) FROM clienti_file f JOIN clienti k ON k.id=f.cliente_id WHERE k.azienda_id=${id}))`;
+
 // accesso: operaio solo ai cantieri suoi o di squadra; gli altri ruoli a tutti.
 // "proprietario" = gestisce il cantiere (voci e squadra): admin, amministrazione e chi l'ha creato
 const ACCESSO = '(c.utente_id=?1 OR EXISTS (SELECT 1 FROM membri m WHERE m.cantiere_id=c.id AND m.email=?2))';
-const chi = (c) => { const r = c.get('ruolo'); return { controlla: r === 'admin' || r === 'amministrazione' ? 1 : 0, tutti: r === 'operaio' ? 0 : 1 }; };
-// un intero cantiere lo elimina solo l'admin
-const eliminabile = (c) => c.get('ruolo') === 'admin';
+const SUO = 'c.azienda_id=?6';
+const chi = (c) => { const r = c.get('ruolo'); return { controlla: capo(c) || r === 'amministrazione' ? 1 : 0, tutti: r === 'operaio' ? 0 : 1 }; };
+// un intero cantiere lo elimina solo il capo dell'azienda
+const eliminabile = (c) => capo(c);
 const GESTISCE = '(?4 OR c.utente_id=?1) proprietario, c.utente_id=?1 creato';
-const parametri = (c, id) => { const r = chi(c); return [c.get('utente').id, c.get('utente').email, id, r.controlla, r.tutti]; };
-const mio = (c) => c.env.DB.prepare(`SELECT c.*, ${GESTISCE} FROM cantieri c WHERE c.id=?3 AND (?5 OR ${ACCESSO})`).bind(...parametri(c, c.req.param('id'))).first();
+const parametri = (c, id) => { const r = chi(c); return [c.get('utente').id, c.get('utente').email, id, r.controlla, r.tutti, az(c)]; };
+const mio = (c) => c.env.DB.prepare(`SELECT c.*, ${GESTISCE} FROM cantieri c WHERE c.id=?3 AND ${SUO} AND (?5 OR ${ACCESSO})`).bind(...parametri(c, c.req.param('id'))).first();
 const puo = (c, k, autore) => !!k.proprietario || autore === c.get('utente').id;
 
 app.get('/cantieri', async (c) => {
-  const { results } = await c.env.DB.prepare(`SELECT c.*, ${GESTISCE}, (SELECT nome FROM utenti WHERE id=c.utente_id) capo, COALESCE(SUM(s.importo),0) speso FROM cantieri c LEFT JOIN spese s ON s.cantiere_id=c.id WHERE ?3 IS NULL AND (?5 OR ${ACCESSO}) GROUP BY c.id ORDER BY c.nome`).bind(...parametri(c, null)).all();
+  const { results } = await c.env.DB.prepare(`SELECT c.*, ${GESTISCE}, (SELECT nome FROM utenti WHERE id=c.utente_id) capo, COALESCE(SUM(s.importo),0) speso FROM cantieri c LEFT JOIN spese s ON s.cantiere_id=c.id WHERE ?3 IS NULL AND ${SUO} AND (?5 OR ${ACCESSO}) GROUP BY c.id ORDER BY c.nome`).bind(...parametri(c, null)).all();
   return c.json(results.map((k) => ({ ...k, elimina: eliminabile(c) })));
 });
 app.post('/cantieri', async (c) => {
   const b = await c.req.json().catch(() => ({}));
   const nome = testo(b.nome, 80), budget = centesimi(b.budget);
   if (!nome || budget === null) return c.json({ error: 'Controlla nome e budget' }, 400);
-  await c.env.DB.prepare('INSERT INTO cantieri VALUES (?,?,?,?,?,?,?)').bind(crypto.randomUUID(), c.get('utente').id, nome, testo(b.indirizzo, 200), coord(b.lat, 90), coord(b.lng, 180), budget).run();
+  await c.env.DB.prepare('INSERT INTO cantieri (id,utente_id,nome,indirizzo,lat,lng,budget,azienda_id) VALUES (?,?,?,?,?,?,?,?)').bind(crypto.randomUUID(), c.get('utente').id, nome, testo(b.indirizzo, 200), coord(b.lat, 90), coord(b.lng, 180), budget, az(c)).run();
   return c.json({ ok: true });
 });
 app.post('/cantieri/:id/elimina', async (c) => {
@@ -215,6 +293,10 @@ async function riceviFile(c) {
   // tetto totale sotto i 10 GB gratuiti di R2
   const { tot } = await c.env.DB.prepare('SELECT COALESCE(SUM(dimensione),0) tot FROM (SELECT dimensione FROM allegati UNION ALL SELECT dimensione FROM clienti_file)').first();
   if (tot + dati.byteLength > 9 * 1024 * MB) return { risposta: c.json({ error: 'Spazio di archiviazione esaurito' }, 507) };
+  if (az(c) !== MIA) {
+    const { usato } = await c.env.DB.prepare(`SELECT ${SPAZIO('?1')} usato`).bind(az(c)).first();
+    if (usato + dati.byteLength > 1024 * MB) return { risposta: c.json({ error: 'Spazio di archiviazione dell’azienda esaurito' }, 507) };
+  }
   let nome = 'file';
   try { nome = testo(decodeURIComponent(c.req.header('X-Nome-File')), 150) || nome; } catch {}
   const id = crypto.randomUUID();
@@ -228,7 +310,7 @@ app.post('/cantieri/:id/file', async (c) => {
   await c.env.DB.prepare('INSERT INTO allegati (autore_id,id,cantiere_id,nome,tipo,dimensione,data) VALUES (?,?,?,?,?,?,?)').bind(c.get('utente').id, f.id, c.req.param('id'), f.nome, f.tipo, f.dimensione, Date.now()).run();
   return c.json({ ok: true });
 });
-const mioFile = (c) => c.env.DB.prepare(`SELECT a.*, ${GESTISCE} FROM allegati a JOIN cantieri c ON c.id=a.cantiere_id WHERE a.id=?3 AND (?5 OR ${ACCESSO})`).bind(...parametri(c, c.req.param('id'))).first();
+const mioFile = (c) => c.env.DB.prepare(`SELECT a.*, ${GESTISCE} FROM allegati a JOIN cantieri c ON c.id=a.cantiere_id WHERE a.id=?3 AND ${SUO} AND (?5 OR ${ACCESSO})`).bind(...parametri(c, c.req.param('id'))).first();
 async function inviaFile(c, f) {
   const o = f && await c.env.FILE.get(f.id);
   if (!o) return c.json({ error: 'File non trovato' }, 404);
@@ -251,7 +333,7 @@ app.post('/file/:id/elimina', async (c) => {
 
 const corpo = (c) => c.req.json().catch(() => ({}));
 app.get('/contatti', async (c) => {
-  const { results } = await c.env.DB.prepare('SELECT id, nome, ruolo, telefono FROM contatti WHERE utente_id=? ORDER BY nome').bind(c.get('utente').id).all();
+  const { results } = await c.env.DB.prepare('SELECT id, nome, ruolo, telefono FROM contatti WHERE utente_id=? AND azienda_id=? ORDER BY nome').bind(c.get('utente').id, az(c)).all();
   return c.json(results);
 });
 // due numeri sono uguali anche se uno ha +39 e l'altro no
@@ -260,21 +342,21 @@ app.post('/contatti/importa', async (c) => {
   const b = await c.req.json().catch(() => ({}));
   if (!Array.isArray(b.contatti) || !b.contatti.length || b.contatti.length > 20) return c.json({ error: 'Richiesta non valida' }, 400);
   const utente = c.get('utente').id;
-  const { results } = await c.env.DB.prepare('SELECT telefono FROM contatti WHERE utente_id=?').bind(utente).all();
+  const { results } = await c.env.DB.prepare('SELECT telefono FROM contatti WHERE utente_id=? AND azienda_id=?').bind(utente, az(c)).all();
   const presenti = new Set(results.map((r) => chiaveTel(r.telefono)));
   const nuovi = [];
   for (const k of b.contatti) {
     const nome = testo(k?.nome, 80), telefono = testo(k?.telefono, 30);
     if (!nome || !/^\+?[0-9 ().\/-]{5,}$/.test(telefono) || presenti.has(chiaveTel(telefono))) continue;
     presenti.add(chiaveTel(telefono));
-    nuovi.push(c.env.DB.prepare('INSERT INTO contatti VALUES (?,?,?,?,?)').bind(crypto.randomUUID(), utente, nome, testo(k.ruolo, 60), telefono));
+    nuovi.push(c.env.DB.prepare('INSERT INTO contatti (id,utente_id,nome,ruolo,telefono,azienda_id) VALUES (?,?,?,?,?,?)').bind(crypto.randomUUID(), utente, nome, testo(k.ruolo, 60), telefono, az(c)));
   }
   if (nuovi.length) await c.env.DB.batch(nuovi);
   return c.json({ aggiunti: nuovi.length, saltati: b.contatti.length - nuovi.length });
 });
 app.post('/contatti/elimina', async (c) => {
   const b = await corpo(c);
-  await c.env.DB.prepare('DELETE FROM contatti WHERE id=? AND utente_id=?').bind(testo(b.id), c.get('utente').id).run();
+  await c.env.DB.prepare('DELETE FROM contatti WHERE id=? AND utente_id=? AND azienda_id=?').bind(testo(b.id), c.get('utente').id, az(c)).run();
   return c.json({ ok: true });
 });
 app.get('/cantieri/:id/contatti', async (c) => {
@@ -288,12 +370,12 @@ app.post('/cantieri/:id/contatti', async (c) => {
   const b = await corpo(c), utente = c.get('utente').id;
   let id = testo(b.contatto);
   if (id) {
-    if (!(await c.env.DB.prepare('SELECT 1 x FROM contatti WHERE id=? AND utente_id=?').bind(id, utente).first())) return c.json({ error: 'Contatto non trovato' }, 404);
+    if (!(await c.env.DB.prepare('SELECT 1 x FROM contatti WHERE id=? AND utente_id=? AND azienda_id=?').bind(id, utente, az(c)).first())) return c.json({ error: 'Contatto non trovato' }, 404);
   } else {
     const nome = testo(b.nome, 80), telefono = testo(b.telefono, 30);
     if (!nome || !/^\+?[0-9 ().\/-]{5,}$/.test(telefono)) return c.json({ error: 'Inserisci nome e un numero di telefono valido' }, 400);
     id = crypto.randomUUID();
-    await c.env.DB.prepare('INSERT INTO contatti VALUES (?,?,?,?,?)').bind(id, utente, nome, testo(b.ruolo, 60), telefono).run();
+    await c.env.DB.prepare('INSERT INTO contatti (id,utente_id,nome,ruolo,telefono,azienda_id) VALUES (?,?,?,?,?,?)').bind(id, utente, nome, testo(b.ruolo, 60), telefono, az(c)).run();
   }
   await c.env.DB.prepare('INSERT OR IGNORE INTO cantiere_contatti (cantiere_id,contatto_id,autore_id) VALUES (?,?,?)').bind(c.req.param('id'), id, utente).run();
   return c.json({ ok: true });
@@ -308,25 +390,25 @@ app.post('/cantieri/:id/contatti/togli', async (c) => {
 
 app.post('/spese/:id/elimina', async (c) => {
   const r = chi(c);
-  await c.env.DB.prepare('DELETE FROM spese WHERE id=?1 AND (?3 OR EXISTS (SELECT 1 FROM cantieri c WHERE c.id=spese.cantiere_id AND (c.utente_id=?2 OR (spese.autore_id=?2 AND (?4 OR EXISTS (SELECT 1 FROM membri m WHERE m.cantiere_id=c.id AND m.email=?5))))))').bind(c.req.param('id'), c.get('utente').id, r.controlla, r.tutti, c.get('utente').email).run();
+  await c.env.DB.prepare('DELETE FROM spese WHERE id=?1 AND EXISTS (SELECT 1 FROM cantieri z WHERE z.id=spese.cantiere_id AND z.azienda_id=?6) AND (?3 OR EXISTS (SELECT 1 FROM cantieri c WHERE c.id=spese.cantiere_id AND (c.utente_id=?2 OR (spese.autore_id=?2 AND (?4 OR EXISTS (SELECT 1 FROM membri m WHERE m.cantiere_id=c.id AND m.email=?5))))))').bind(c.req.param('id'), c.get('utente').id, r.controlla, r.tutti, c.get('utente').email, az(c)).run();
   return c.json({ ok: true });
 });
 
 const squadra = async (c) => (await mio(c))?.proprietario;
 app.get('/cantieri/:id/squadra', async (c) => {
   if (!(await squadra(c))) return c.json({ error: 'Non autorizzato' }, 403);
-  const { results } = await c.env.DB.prepare('SELECT m.email, u.nome, i.codice FROM membri m LEFT JOIN utenti u ON u.email=m.email LEFT JOIN inviti i ON i.email=m.email WHERE m.cantiere_id=? ORDER BY m.email').bind(c.req.param('id')).all();
-  // il link di invito lo vede solo l'amministratore
-  const admin = amministratore(c, c.get('utente').email);
+  const { results } = await c.env.DB.prepare('SELECT m.email, CASE WHEN i.email IS NOT NULL THEN u.nome END nome, i.codice FROM membri m LEFT JOIN inviti i ON i.email=m.email AND i.azienda_id=?2 LEFT JOIN utenti u ON u.email=m.email WHERE m.cantiere_id=?1 ORDER BY m.email').bind(c.req.param('id'), az(c)).all();
+  // il link di invito lo vede solo il capo dell'azienda
+  const admin = capo(c);
   return c.json(results.map((p) => ({ ...p, codice: admin ? p.codice : null })));
 });
 app.post('/cantieri/:id/squadra', async (c) => {
   if (!(await squadra(c))) return c.json({ error: 'Non autorizzato' }, 403);
   const email = testo((await corpo(c)).email).toLowerCase(), io = c.get('utente').email;
   if (!/^\S+@\S+\.\S+$/.test(email) || email === io) return c.json({ error: 'Inserisci l’email di un’altra persona' }, 400);
+  // solo il capo può autorizzare nuove iscrizioni
+  if (capo(c) && !amministratore(c, email) && !(await invita(c, email, az(c)))) return c.json({ error: ALTRA }, 409);
   await c.env.DB.prepare('INSERT OR IGNORE INTO membri VALUES (?,?)').bind(c.req.param('id'), email).run();
-  // solo l'amministratore può autorizzare nuove iscrizioni
-  if (amministratore(c, io)) await invita(c, email);
   return c.json({ ok: true });
 });
 app.post('/cantieri/:id/squadra/togli', async (c) => {
@@ -339,9 +421,9 @@ const dataValida = (d) => /^20\d\d-\d\d-\d\d$/.test(d) && !Number.isNaN(Date.par
 // aggiunge la persona in rubrica (o riusa quella con lo stesso nome) e la collega al cantiere
 async function nuovoResponsabile(c, cantiereId, nome, telefono) {
   const utente = c.get('utente').id;
-  const esistente = await c.env.DB.prepare("SELECT id FROM contatti WHERE utente_id=?1 AND lower(nome)=lower(?2) AND (?3='' OR telefono=?3)").bind(utente, nome, telefono).first();
+  const esistente = await c.env.DB.prepare("SELECT id FROM contatti WHERE utente_id=?1 AND lower(nome)=lower(?2) AND (?3='' OR telefono=?3) AND azienda_id=?4").bind(utente, nome, telefono, az(c)).first();
   const id = esistente?.id || crypto.randomUUID();
-  if (!esistente) await c.env.DB.prepare('INSERT INTO contatti VALUES (?,?,?,?,?)').bind(id, utente, nome, '', telefono).run();
+  if (!esistente) await c.env.DB.prepare('INSERT INTO contatti (id,utente_id,nome,ruolo,telefono,azienda_id) VALUES (?,?,?,?,?,?)').bind(id, utente, nome, '', telefono, az(c)).run();
   await c.env.DB.prepare('INSERT OR IGNORE INTO cantiere_contatti (cantiere_id,contatto_id,autore_id) VALUES (?,?,?)').bind(cantiereId, id, utente).run();
   return id;
 }
@@ -427,50 +509,50 @@ app.post('/cantieri/:id/note/:nota/elimina', async (c) => {
 
 // ---- lista acquisti e catalogo prodotti ----
 const UNITA = ['pz', 'sacchi', 'scatole', 'm', 'm²', 'm³', 'kg', 'litri'];
-const soloAdmin = async (c, next) => {
-  if (!amministratore(c, c.get('utente').email)) return c.json({ error: 'Non autorizzato' }, 403);
+const soloCapo = async (c, next) => {
+  if (!capo(c)) return c.json({ error: 'Non autorizzato' }, 403);
   await next();
 };
 const nuovoProdotto = (c, nome, unita) => [
-  c.env.DB.prepare('INSERT OR IGNORE INTO prodotti (id,nome,unita,posizione) SELECT ?,?,?,COALESCE(MAX(posizione),0)+1 FROM prodotti').bind(crypto.randomUUID(), nome, unita),
-  c.env.DB.prepare('DELETE FROM proposte WHERE nome=?').bind(nome),
+  c.env.DB.prepare('INSERT OR IGNORE INTO prodotti (id,nome,unita,posizione,azienda_id) SELECT ?1,?2,?3,COALESCE(MAX(posizione),0)+1,?4 FROM prodotti WHERE azienda_id=?4').bind(crypto.randomUUID(), nome, unita, az(c)),
+  c.env.DB.prepare('DELETE FROM proposte WHERE nome=? AND azienda_id=?').bind(nome, az(c)),
 ];
 
 app.get('/prodotti', async (c) => {
-  const { results } = await c.env.DB.prepare('SELECT id, nome, unita FROM prodotti ORDER BY posizione, nome').all();
+  const { results } = await c.env.DB.prepare('SELECT id, nome, unita FROM prodotti WHERE azienda_id=? ORDER BY posizione, nome').bind(az(c)).all();
   return c.json(results);
 });
-app.post('/prodotti', soloAdmin, async (c) => {
+app.post('/prodotti', soloCapo, async (c) => {
   const b = await corpo(c);
   const nomi = String(b.nomi || '').split('\n').map((x) => testo(x, 80)).filter(Boolean);
   if (!nomi.length || nomi.length > 200 || !UNITA.includes(b.unita)) return c.json({ error: 'Scrivi da 1 a 200 prodotti, uno per riga' }, 400);
   await c.env.DB.batch(nomi.flatMap((n) => nuovoProdotto(c, n, b.unita)));
   return c.json({ ok: true });
 });
-app.post('/prodotti/:id/elimina', soloAdmin, async (c) => {
-  await c.env.DB.prepare('DELETE FROM prodotti WHERE id=?').bind(c.req.param('id')).run();
+app.post('/prodotti/:id/elimina', soloCapo, async (c) => {
+  await c.env.DB.prepare('DELETE FROM prodotti WHERE id=? AND azienda_id=?').bind(c.req.param('id'), az(c)).run();
   return c.json({ ok: true });
 });
-app.post('/prodotti/:id/sposta', soloAdmin, async (c) => {
+app.post('/prodotti/:id/sposta', soloCapo, async (c) => {
   const verso = (await corpo(c)).verso === -1 ? -1 : 1;
-  const { results } = await c.env.DB.prepare('SELECT id FROM prodotti ORDER BY posizione, nome').all();
+  const { results } = await c.env.DB.prepare('SELECT id FROM prodotti WHERE azienda_id=? ORDER BY posizione, nome').bind(az(c)).all();
   const ids = results.map((r) => r.id), da = ids.indexOf(c.req.param('id')), a = da + verso;
   if (da < 0 || a < 0 || a >= ids.length) return c.json({ ok: true });
   [ids[da], ids[a]] = [ids[a], ids[da]];
   await c.env.DB.batch(ids.map((id, i) => c.env.DB.prepare('UPDATE prodotti SET posizione=? WHERE id=?').bind(i + 1, id)));
   return c.json({ ok: true });
 });
-app.get('/proposte', soloAdmin, async (c) => {
-  const { results } = await c.env.DB.prepare('SELECT p.id, p.nome, p.unita, u.nome autore FROM proposte p LEFT JOIN utenti u ON u.id=p.autore_id ORDER BY p.data').all();
+app.get('/proposte', soloCapo, async (c) => {
+  const { results } = await c.env.DB.prepare('SELECT p.id, p.nome, p.unita, u.nome autore FROM proposte p LEFT JOIN utenti u ON u.id=p.autore_id WHERE p.azienda_id=? ORDER BY p.data').bind(az(c)).all();
   return c.json(results);
 });
-app.post('/proposte/:id/approva', soloAdmin, async (c) => {
-  const p = await c.env.DB.prepare('SELECT nome, unita FROM proposte WHERE id=?').bind(c.req.param('id')).first();
+app.post('/proposte/:id/approva', soloCapo, async (c) => {
+  const p = await c.env.DB.prepare('SELECT nome, unita FROM proposte WHERE id=? AND azienda_id=?').bind(c.req.param('id'), az(c)).first();
   if (p) await c.env.DB.batch(nuovoProdotto(c, p.nome, p.unita));
   return c.json({ ok: true });
 });
-app.post('/proposte/:id/ignora', soloAdmin, async (c) => {
-  await c.env.DB.prepare('DELETE FROM proposte WHERE id=?').bind(c.req.param('id')).run();
+app.post('/proposte/:id/ignora', soloCapo, async (c) => {
+  await c.env.DB.prepare('DELETE FROM proposte WHERE id=? AND azienda_id=?').bind(c.req.param('id'), az(c)).run();
   return c.json({ ok: true });
 });
 
@@ -487,11 +569,11 @@ app.post('/cantieri/:id/acquisti', async (c) => {
   let nome = testo(b.nome, 80);
   const quantita = Number(String(b.quantita ?? '').replace(',', '.'));
   if (!nome || !(quantita > 0 && quantita <= 1e6) || !UNITA.includes(b.unita)) return c.json({ error: 'Controlla prodotto e quantità' }, 400);
-  const noto = await c.env.DB.prepare('SELECT nome FROM prodotti WHERE nome=?').bind(nome).first();
+  const noto = await c.env.DB.prepare('SELECT nome FROM prodotti WHERE nome=? AND azienda_id=?').bind(nome, az(c)).first();
   if (noto) nome = noto.nome;
   const comandi = [c.env.DB.prepare('INSERT INTO acquisti (id,cantiere_id,nome,quantita,unita,data,autore_id) VALUES (?,?,?,?,?,?,?)').bind(crypto.randomUUID(), k.id, nome, quantita, b.unita, Date.now(), utente.id)];
   // voce fuori catalogo scritta da un operatore: arriva all'amministratore come proposta
-  if (!noto && !amministratore(c, utente.email)) comandi.push(c.env.DB.prepare('INSERT OR IGNORE INTO proposte VALUES (?,?,?,?,?)').bind(crypto.randomUUID(), nome, b.unita, utente.id, Date.now()));
+  if (!noto && !capo(c)) comandi.push(c.env.DB.prepare('INSERT OR IGNORE INTO proposte (id,nome,unita,autore_id,data,azienda_id) VALUES (?,?,?,?,?,?)').bind(crypto.randomUUID(), nome, b.unita, utente.id, Date.now(), az(c)));
   await c.env.DB.batch(comandi);
   return c.json({ ok: true });
 });
@@ -510,10 +592,14 @@ app.post('/cantieri/:id/acquisti/:voce/elimina', async (c) => {
 });
 
 // Aiuto: ognuno vede solo i propri messaggi, l'amministratore li vede tutti e risponde
-const sonoAdmin = (c) => amministratore(c, c.get('utente').email);
+const sonoAdmin = (c) => host(c);
+const soloHost = async (c, next) => {
+  if (!host(c)) return c.json({ error: 'Non autorizzato' }, 403);
+  await next();
+};
 app.get('/aiuto', async (c) => {
   const admin = sonoAdmin(c);
-  const q = `SELECT m.id, m.testo, m.data, m.risposta, m.data_risposta, m.risolto, ${admin ? 'u.nome autore, u.email, m.letto_admin=0' : 'm.letto_utente=0'} nuovo FROM messaggi m LEFT JOIN utenti u ON u.id=m.autore_id ${admin ? '' : 'WHERE m.autore_id=?'} ORDER BY m.data DESC LIMIT 200`;
+  const q = `SELECT m.id, m.testo, m.data, m.risposta, m.data_risposta, m.risolto, ${admin ? "u.nome autore, u.email, (SELECT z.nome FROM inviti i JOIN aziende z ON z.id=i.azienda_id WHERE i.email=u.email AND z.id<>'prima') azienda, m.letto_admin=0" : 'm.letto_utente=0'} nuovo FROM messaggi m LEFT JOIN utenti u ON u.id=m.autore_id ${admin ? '' : 'WHERE m.autore_id=?'} ORDER BY m.data DESC LIMIT 200`;
   const s = c.env.DB.prepare(q);
   const { results } = await (admin ? s : s.bind(c.get('utente').id)).all();
   return c.json(results);
@@ -541,17 +627,17 @@ app.post('/aiuto/letti', async (c) => {
     : c.env.DB.prepare('UPDATE messaggi SET letto_utente=1 WHERE id=? AND autore_id=?').bind(String(id), c.get('utente').id)));
   return c.json({ ok: true });
 });
-app.post('/aiuto/:id/rispondi', soloAdmin, async (c) => {
+app.post('/aiuto/:id/rispondi', soloHost, async (c) => {
   const risposta = testo((await corpo(c)).risposta, 2000);
   if (!risposta) return c.json({ error: 'Scrivi la risposta' }, 400);
   await c.env.DB.prepare('UPDATE messaggi SET risposta=?, data_risposta=?, letto_utente=0, letto_admin=1 WHERE id=?').bind(risposta, Date.now(), c.req.param('id')).run();
   return c.json({ ok: true });
 });
-app.post('/aiuto/:id/risolto', soloAdmin, async (c) => {
+app.post('/aiuto/:id/risolto', soloHost, async (c) => {
   await c.env.DB.prepare('UPDATE messaggi SET risolto=? WHERE id=?').bind((await corpo(c)).risolto ? 1 : 0, c.req.param('id')).run();
   return c.json({ ok: true });
 });
-app.post('/aiuto/:id/elimina', soloAdmin, async (c) => {
+app.post('/aiuto/:id/elimina', soloHost, async (c) => {
   await c.env.DB.prepare('DELETE FROM messaggi WHERE id=?').bind(c.req.param('id')).run();
   return c.json({ ok: true });
 });
@@ -570,27 +656,28 @@ function campiCliente(b) {
   if (!STATI_CLIENTE.includes(k.stato) || (k.richiamare && !dataValida(k.richiamare))) return { errore: 'Controlla stato e data' };
   return { valori: [k.nome, k.telefono, k.email, k.indirizzo, k.note, k.stato, k.richiamare] };
 }
-const unCliente = (c) => c.env.DB.prepare('SELECT * FROM clienti WHERE id=?').bind(c.req.param('id')).first();
+const unCliente = (c) => c.env.DB.prepare('SELECT * FROM clienti WHERE id=? AND azienda_id=?').bind(c.req.param('id'), az(c)).first();
 app.get('/clienti', async (c) => {
   // il collegamento al cantiere vale solo finché il cantiere esiste
-  const { results } = await c.env.DB.prepare('SELECT k.*, q.id cantiere_id FROM clienti k LEFT JOIN cantieri q ON q.id=k.cantiere_id ORDER BY k.nome COLLATE NOCASE').all();
-  const elimina = c.get('ruolo') === 'admin';
+  const { results } = await c.env.DB.prepare('SELECT k.*, q.id cantiere_id FROM clienti k LEFT JOIN cantieri q ON q.id=k.cantiere_id WHERE k.azienda_id=? ORDER BY k.nome COLLATE NOCASE').bind(az(c)).all();
+  const elimina = capo(c);
   return c.json(results.map((k) => ({ ...k, elimina })));
 });
 app.post('/clienti', async (c) => {
   const { valori, errore } = campiCliente(await corpo(c));
   if (errore) return c.json({ error: errore }, 400);
-  await c.env.DB.prepare('INSERT INTO clienti (nome,telefono,email,indirizzo,note,stato,richiamare,id,autore_id,data) VALUES (?,?,?,?,?,?,?,?,?,?)').bind(...valori, crypto.randomUUID(), c.get('utente').id, Date.now()).run();
+  await c.env.DB.prepare('INSERT INTO clienti (nome,telefono,email,indirizzo,note,stato,richiamare,id,autore_id,data,azienda_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)').bind(...valori, crypto.randomUUID(), c.get('utente').id, Date.now(), az(c)).run();
   return c.json({ ok: true });
 });
 app.post('/clienti/:id', async (c) => {
   const { valori, errore } = campiCliente(await corpo(c));
   if (errore) return c.json({ error: errore }, 400);
-  await c.env.DB.prepare('UPDATE clienti SET nome=?, telefono=?, email=?, indirizzo=?, note=?, stato=?, richiamare=? WHERE id=?').bind(...valori, c.req.param('id')).run();
+  await c.env.DB.prepare('UPDATE clienti SET nome=?, telefono=?, email=?, indirizzo=?, note=?, stato=?, richiamare=? WHERE id=? AND azienda_id=?').bind(...valori, c.req.param('id'), az(c)).run();
   return c.json({ ok: true });
 });
-app.post('/clienti/:id/elimina', soloAdmin, async (c) => {
+app.post('/clienti/:id/elimina', soloCapo, async (c) => {
   const id = c.req.param('id');
+  if (!(await unCliente(c))) return c.json({ error: 'Cliente non trovato' }, 404);
   const { results } = await c.env.DB.prepare('SELECT id FROM clienti_file WHERE cliente_id=?').bind(id).all();
   for (let i = 0; i < results.length; i += 1000) await c.env.FILE.delete(results.slice(i, i + 1000).map((f) => f.id));
   await c.env.DB.batch([c.env.DB.prepare('DELETE FROM clienti_file WHERE cliente_id=?').bind(id), c.env.DB.prepare('DELETE FROM clienti WHERE id=?').bind(id)]);
@@ -603,7 +690,7 @@ app.post('/clienti/:id/cantiere', async (c) => {
   const id = crypto.randomUUID();
   // in un colpo solo: due tocchi ravvicinati non creano due cantieri
   const [r] = await c.env.DB.batch([
-    c.env.DB.prepare('INSERT INTO cantieri SELECT ?1,?2,nome,indirizzo,NULL,NULL,?3 FROM clienti WHERE id=?4 AND NOT EXISTS (SELECT 1 FROM cantieri q WHERE q.id=clienti.cantiere_id)').bind(id, c.get('utente').id, budget, k.id),
+    c.env.DB.prepare('INSERT INTO cantieri (id,utente_id,nome,indirizzo,lat,lng,budget,azienda_id) SELECT ?1,?2,nome,indirizzo,NULL,NULL,?3,azienda_id FROM clienti WHERE id=?4 AND NOT EXISTS (SELECT 1 FROM cantieri q WHERE q.id=clienti.cantiere_id)').bind(id, c.get('utente').id, budget, k.id),
     c.env.DB.prepare("UPDATE clienti SET cantiere_id=?1, stato='Accettato', richiamare='' WHERE id=?2 AND EXISTS (SELECT 1 FROM cantieri WHERE id=?1)").bind(id, k.id),
   ]);
   if (!r.meta.changes) return c.json({ error: 'Il cantiere di questo cliente esiste già' }, 409);
@@ -611,6 +698,7 @@ app.post('/clienti/:id/cantiere', async (c) => {
 });
 
 app.get('/clienti/:id/file', async (c) => {
+  if (!(await unCliente(c))) return c.json({ error: 'Cliente non trovato' }, 404);
   const { results } = await c.env.DB.prepare('SELECT id, nome, tipo, autore_id FROM clienti_file WHERE cliente_id=? ORDER BY data DESC').bind(c.req.param('id')).all();
   return c.json(results.map((f) => ({ ...f, puo: !!chi(c).controlla || f.autore_id === c.get('utente').id })));
 });
@@ -621,7 +709,7 @@ app.post('/clienti/:id/file', async (c) => {
   await c.env.DB.prepare('INSERT INTO clienti_file (id,cliente_id,nome,tipo,dimensione,data,autore_id) VALUES (?,?,?,?,?,?,?)').bind(f.id, c.req.param('id'), f.nome, f.tipo, f.dimensione, Date.now(), c.get('utente').id).run();
   return c.json({ ok: true });
 });
-const fileCliente = (c) => c.env.DB.prepare('SELECT * FROM clienti_file WHERE id=? AND cliente_id=?').bind(c.req.param('file'), c.req.param('id')).first();
+const fileCliente = (c) => c.env.DB.prepare('SELECT f.* FROM clienti_file f JOIN clienti k ON k.id=f.cliente_id WHERE f.id=? AND f.cliente_id=? AND k.azienda_id=?').bind(c.req.param('file'), c.req.param('id'), az(c)).first();
 app.get('/clienti/:id/file/:file', async (c) => inviaFile(c, await fileCliente(c)));
 app.post('/clienti/:id/file/:file/elimina', async (c) => {
   const f = await fileCliente(c);
@@ -644,21 +732,21 @@ const soloDirezione = async (c, next) => {
   if (!chi(c).controlla) return c.json({ error: 'I dati aziendali li modifica l’amministrazione' }, 403);
   await next();
 };
-const leggiAzienda = (c) => c.env.DB.prepare('SELECT * FROM azienda WHERE id=1').first();
+const leggiAzienda = (c) => c.env.DB.prepare('SELECT * FROM aziende WHERE id=?').bind(az(c)).first();
 app.get('/azienda', async (c) => {
   const a = await leggiAzienda(c);
   return c.json({ ...a, modifica: !!chi(c).controlla });
 });
 app.post('/azienda', soloDirezione, async (c) => {
   const b = await corpo(c);
-  await c.env.DB.prepare('UPDATE azienda SET nome=?, indirizzo=?, piva=?, telefono=?, email=?, condizioni=? WHERE id=1').bind(testo(b.nome, 120), testo(b.indirizzo, 200), testo(b.piva, 40), testo(b.telefono, 40), testo(b.email), testo(b.condizioni, 3000)).run();
+  await c.env.DB.prepare('UPDATE aziende SET nome=?, indirizzo=?, piva=?, telefono=?, email=?, condizioni=? WHERE id=?').bind(testo(b.nome, 120), testo(b.indirizzo, 200), testo(b.piva, 40), testo(b.telefono, 40), testo(b.email), testo(b.condizioni, 3000), az(c)).run();
   return c.json({ ok: true });
 });
 // posizione e grandezza del logo sul preventivo
 app.post('/azienda/stile', soloDirezione, async (c) => {
   const b = await c.req.json().catch(() => ({}));
   if (!['sinistra', 'centro', 'destra'].includes(b.pos) || !Number.isInteger(b.dim) || b.dim < 15 || b.dim > 100) return c.json({ error: 'Impostazioni del logo non valide' }, 400);
-  await c.env.DB.prepare('UPDATE azienda SET logo_pos=?, logo_dim=? WHERE id=1').bind(b.pos, b.dim).run();
+  await c.env.DB.prepare('UPDATE aziende SET logo_pos=?, logo_dim=? WHERE id=?').bind(b.pos, b.dim, az(c)).run();
   return c.json({ ok: true });
 });
 
@@ -669,7 +757,7 @@ app.post('/azienda/logo', soloDirezione, async (c) => {
   if (dati.byteLength > MB) return c.json({ error: 'Logo troppo grande: massimo 1 MB' }, 413);
   const vecchio = (await leggiAzienda(c)).logo, id = 'logo-' + crypto.randomUUID();
   await c.env.FILE.put(id, dati);
-  await c.env.DB.prepare('UPDATE azienda SET logo=?, logo_tipo=? WHERE id=1').bind(id, tipo).run();
+  await c.env.DB.prepare('UPDATE aziende SET logo=?, logo_tipo=? WHERE id=?').bind(id, tipo, az(c)).run();
   if (vecchio) await c.env.FILE.delete(vecchio);
   return c.json({ ok: true });
 });
@@ -695,16 +783,16 @@ async function campiPreventivo(c) {
     const nome = testo(b.nuovoNome, 80);
     if (!nome) return { errore: 'Scrivi il nome del cliente' };
     cliente = { id: crypto.randomUUID(), nome, indirizzo: testo(b.nuovoIndirizzo, 200), nuovo: true };
-  } else cliente = await c.env.DB.prepare('SELECT id, nome, indirizzo FROM clienti WHERE id=?').bind(testo(b.cliente_id)).first();
+  } else cliente = await c.env.DB.prepare('SELECT id, nome, indirizzo FROM clienti WHERE id=? AND azienda_id=?').bind(testo(b.cliente_id), az(c)).first();
   if (!cliente) return { errore: 'Scegli il cliente' };
   const t = totali(righe);
-  const comandi = cliente.nuovo ? [c.env.DB.prepare('INSERT INTO clienti (id,nome,indirizzo,autore_id,data) VALUES (?,?,?,?,?)').bind(cliente.id, cliente.nome, cliente.indirizzo, c.get('utente').id, Date.now())] : [];
+  const comandi = cliente.nuovo ? [c.env.DB.prepare('INSERT INTO clienti (id,nome,indirizzo,autore_id,data,azienda_id) VALUES (?,?,?,?,?,?)').bind(cliente.id, cliente.nome, cliente.indirizzo, c.get('utente').id, Date.now(), az(c))] : [];
   return { cliente, comandi, data, anno: Number(data.slice(0, 4)), valori: [cliente.id, cliente.nome, cliente.indirizzo, data, validita, testo(b.oggetto, 200), testo(b.condizioni, 3000), JSON.stringify(righe), t.imponibile, t.iva, t.totale] };
 }
 const uscita = (p) => ({ ...p, righe: JSON.parse(p.righe) });
 app.get('/preventivi', async (c) => {
-  const { results } = await c.env.DB.prepare('SELECT p.*, q.id cantiere_id FROM preventivi p LEFT JOIN cantieri q ON q.id=p.cantiere_id ORDER BY p.anno DESC, p.numero DESC').all();
-  const elimina = c.get('ruolo') === 'admin';
+  const { results } = await c.env.DB.prepare('SELECT p.*, q.id cantiere_id FROM preventivi p LEFT JOIN cantieri q ON q.id=p.cantiere_id WHERE p.azienda_id=? ORDER BY p.anno DESC, p.numero DESC').bind(az(c)).all();
+  const elimina = capo(c);
   return c.json(results.map((p) => ({ ...uscita(p), elimina })));
 });
 // il numero riparte ogni anno e non viene mai riusato
@@ -712,8 +800,8 @@ async function inserisciPreventivo(c, anno, valori, prima = []) {
   const id = crypto.randomUUID();
   await c.env.DB.batch([
     ...prima,
-    c.env.DB.prepare('INSERT INTO contatori VALUES (?1,1) ON CONFLICT(anno) DO UPDATE SET ultimo=ultimo+1').bind(anno),
-    c.env.DB.prepare('INSERT INTO preventivi (cliente_id,cliente_nome,cliente_indirizzo,data,validita,oggetto,condizioni,righe,imponibile,iva,totale,id,anno,numero,autore_id,creato) SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,ultimo,?14,?15 FROM contatori WHERE anno=?13').bind(...valori, id, anno, c.get('utente').id, Date.now()),
+    c.env.DB.prepare('INSERT INTO contatori VALUES (?1,?2,1) ON CONFLICT(azienda_id,anno) DO UPDATE SET ultimo=ultimo+1').bind(az(c), anno),
+    c.env.DB.prepare('INSERT INTO preventivi (cliente_id,cliente_nome,cliente_indirizzo,data,validita,oggetto,condizioni,righe,imponibile,iva,totale,id,anno,numero,autore_id,creato,azienda_id) SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,ultimo,?14,?15,?16 FROM contatori WHERE anno=?13 AND azienda_id=?16').bind(...valori, id, anno, c.get('utente').id, Date.now(), az(c)),
   ]);
   return id;
 }
@@ -722,7 +810,7 @@ app.post('/preventivi', async (c) => {
   if (p.errore) return c.json({ error: p.errore }, 400);
   return c.json({ id: await inserisciPreventivo(c, p.anno, p.valori, p.comandi) });
 });
-const unPreventivo = (c) => c.env.DB.prepare('SELECT * FROM preventivi WHERE id=?').bind(c.req.param('id')).first();
+const unPreventivo = (c) => c.env.DB.prepare('SELECT * FROM preventivi WHERE id=? AND azienda_id=?').bind(c.req.param('id'), az(c)).first();
 app.post('/preventivi/:id', async (c) => {
   if (!(await unPreventivo(c))) return c.json({ error: 'Preventivo non trovato' }, 404);
   const p = await campiPreventivo(c);
@@ -733,7 +821,7 @@ app.post('/preventivi/:id', async (c) => {
 app.post('/preventivi/:id/stato', async (c) => {
   const stato = (await corpo(c)).stato;
   if (!STATI_PREV.includes(stato)) return c.json({ error: 'Stato non valido' }, 400);
-  await c.env.DB.prepare('UPDATE preventivi SET stato=? WHERE id=?').bind(stato, c.req.param('id')).run();
+  await c.env.DB.prepare('UPDATE preventivi SET stato=? WHERE id=? AND azienda_id=?').bind(stato, c.req.param('id'), az(c)).run();
   return c.json({ ok: true });
 });
 app.post('/preventivi/:id/duplica', async (c) => {
@@ -747,31 +835,31 @@ app.post('/preventivi/:id/cantiere', async (c) => {
   if (!p) return c.json({ error: 'Preventivo non trovato' }, 404);
   const id = crypto.randomUUID(), nome = testo([p.cliente_nome, p.oggetto].filter(Boolean).join(' · '), 80);
   const [r] = await c.env.DB.batch([
-    c.env.DB.prepare('INSERT INTO cantieri SELECT ?1,?2,?3,cliente_indirizzo,NULL,NULL,totale FROM preventivi WHERE id=?4 AND NOT EXISTS (SELECT 1 FROM cantieri q WHERE q.id=preventivi.cantiere_id)').bind(id, c.get('utente').id, nome, p.id),
+    c.env.DB.prepare('INSERT INTO cantieri (id,utente_id,nome,indirizzo,lat,lng,budget,azienda_id) SELECT ?1,?2,?3,cliente_indirizzo,NULL,NULL,totale,azienda_id FROM preventivi WHERE id=?4 AND NOT EXISTS (SELECT 1 FROM cantieri q WHERE q.id=preventivi.cantiere_id)').bind(id, c.get('utente').id, nome, p.id),
     c.env.DB.prepare("UPDATE preventivi SET cantiere_id=?1, stato='Accettato' WHERE id=?2 AND EXISTS (SELECT 1 FROM cantieri WHERE id=?1)").bind(id, p.id),
     c.env.DB.prepare("UPDATE clienti SET stato='Accettato', richiamare='', cantiere_id=CASE WHEN EXISTS (SELECT 1 FROM cantieri q WHERE q.id=clienti.cantiere_id) THEN cantiere_id ELSE ?1 END WHERE id=?2 AND EXISTS (SELECT 1 FROM cantieri WHERE id=?1)").bind(id, p.cliente_id),
   ]);
   if (!r.meta.changes) return c.json({ error: 'Il cantiere di questo preventivo esiste già' }, 409);
   return c.json({ ok: true, cantiere: id });
 });
-app.post('/preventivi/:id/elimina', soloAdmin, async (c) => {
-  await c.env.DB.prepare('DELETE FROM preventivi WHERE id=?').bind(c.req.param('id')).run();
+app.post('/preventivi/:id/elimina', soloCapo, async (c) => {
+  await c.env.DB.prepare('DELETE FROM preventivi WHERE id=? AND azienda_id=?').bind(c.req.param('id'), az(c)).run();
   return c.json({ ok: true });
 });
 
 app.get('/voci', async (c) => {
-  const { results } = await c.env.DB.prepare('SELECT * FROM voci ORDER BY descrizione COLLATE NOCASE').all();
+  const { results } = await c.env.DB.prepare('SELECT * FROM voci WHERE azienda_id=? ORDER BY descrizione COLLATE NOCASE').bind(az(c)).all();
   return c.json(results);
 });
 app.post('/voci', async (c) => {
   const r = riga({ quantita: 1, ...(await corpo(c)) });
   if (!r) return c.json({ error: 'Servono descrizione e prezzo' }, 400);
   // stessa descrizione: si aggiorna il prezzo
-  await c.env.DB.prepare('INSERT INTO voci VALUES (?,?,?,?,?) ON CONFLICT(descrizione) DO UPDATE SET unita=excluded.unita, prezzo=excluded.prezzo, iva=excluded.iva').bind(crypto.randomUUID(), r.descrizione, r.unita, r.prezzo, r.iva).run();
+  await c.env.DB.prepare('INSERT INTO voci (id,descrizione,unita,prezzo,iva,azienda_id) VALUES (?,?,?,?,?,?) ON CONFLICT(azienda_id,descrizione) DO UPDATE SET unita=excluded.unita, prezzo=excluded.prezzo, iva=excluded.iva').bind(crypto.randomUUID(), r.descrizione, r.unita, r.prezzo, r.iva, az(c)).run();
   return c.json({ ok: true });
 });
 app.post('/voci/:id/elimina', async (c) => {
-  await c.env.DB.prepare('DELETE FROM voci WHERE id=?').bind(c.req.param('id')).run();
+  await c.env.DB.prepare('DELETE FROM voci WHERE id=? AND azienda_id=?').bind(c.req.param('id'), az(c)).run();
   return c.json({ ok: true });
 });
 
