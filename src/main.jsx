@@ -313,8 +313,8 @@ function Dettaglio({ c, onBack, onChange }) {
             <h2 className="min-w-0 break-words text-2xl font-bold">{c.nome}</h2>
             {destinazione && (
               <div className="flex flex-wrap gap-2">
-                <a className="rounded-xl bg-amber-100 px-3 py-2 text-sm font-medium text-amber-950 hover:bg-amber-200" href={`https://www.google.com/maps/search/?api=1&query=${destinazione}`} target="_blank" rel="noreferrer">Google Maps</a>
-                <a className="rounded-xl bg-amber-100 px-3 py-2 text-sm font-medium text-amber-950 hover:bg-amber-200" href={`https://maps.apple.com/?q=${destinazione}`} target="_blank" rel="noreferrer">Apple Maps</a>
+                <a className="rounded-xl bg-amber-500 px-3 py-2.5 text-sm font-bold text-amber-950 shadow-sm hover:bg-amber-400" href={`https://www.google.com/maps/search/?api=1&query=${destinazione}`} target="_blank" rel="noreferrer">Google Maps</a>
+                <a className="rounded-xl bg-amber-500 px-3 py-2.5 text-sm font-bold text-amber-950 shadow-sm hover:bg-amber-400" href={`https://maps.apple.com/?q=${destinazione}`} target="_blank" rel="noreferrer">Apple Maps</a>
               </div>
             )}
           </div>
