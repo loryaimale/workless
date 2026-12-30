@@ -27,15 +27,31 @@ function Form({ onSend, children, button }) {
   return (<form onSubmit={invia} className="space-y-3">{children}{errore && <p role="alert" className="text-sm text-red-700">{errore}</p>}<button className="btn w-full" disabled={attesa}>{attesa ? 'Attendi…' : button}</button></form>);
 }
 
+// link di invito: workless.day/#invito=CODICE&email=...
+function LinkInvito({ email, codice }) {
+  const [copiato, setCopiato] = useState('');
+  const link = `${window.location.origin}/#${new URLSearchParams({ invito: codice, email })}`;
+  const copia = () => navigator.clipboard.writeText(link).then(() => setCopiato('Copiato ✓'), () => window.prompt('Copia il link', link));
+  return (
+    <div className="flex flex-wrap gap-2">
+      <a className="rounded-xl bg-emerald-100 px-3 py-2 text-sm font-semibold text-emerald-900" href={`https://wa.me/?text=${encodeURIComponent(`Ti invito su WorkLess. Apri il link e scegli nome e password: ${link}`)}`} target="_blank" rel="noreferrer">Invia su WhatsApp</a>
+      <button type="button" onClick={copia} className="btn2">{copiato || 'Copia link'}</button>
+    </div>
+  );
+}
+
 function Accesso({ onOk }) {
-  const [nuovo, setNuovo] = useState(false);
+  const [invito] = useState(() => new URLSearchParams(window.location.hash.slice(1)));
+  const codice = invito.get('invito');
+  const [nuovo, setNuovo] = useState(!!codice);
   return (
     <main className="mx-auto max-w-sm px-4 py-16 space-y-5">
       <h1 className="text-center text-4xl font-bold text-amber-500">WorkLess</h1>
       <div className="card space-y-4">
-        <Form button={nuovo ? 'Crea account' : 'Accedi'} onSend={async (d) => onOk(await api(nuovo ? '/registrati' : '/accedi', d))}>
+        {nuovo && codice && <p className="text-center text-sm text-stone-600">Sei stato invitato: scegli il tuo nome e una password.</p>}
+        <Form button={nuovo ? 'Crea account' : 'Accedi'} onSend={async (d) => { const r = await api(nuovo ? '/registrati' : '/accedi', nuovo ? { ...d, codice } : d); window.history.replaceState(null, '', window.location.pathname); onOk(r); }}>
           {nuovo && <input name="nome" placeholder="Nome" autoComplete="name" required />}
-          <input name="email" type="email" placeholder="Email" autoComplete="email" required />
+          <input name="email" type="email" placeholder="Email" autoComplete="email" defaultValue={invito.get('email') || ''} required />
           <input name="password" type="password" placeholder={nuovo ? 'Password (almeno 10 caratteri)' : 'Password'} autoComplete={nuovo ? 'new-password' : 'current-password'} required />
         </Form>
         <button className="w-full text-sm text-orange-700 cursor-pointer" onClick={() => setNuovo(!nuovo)}>{nuovo ? 'Ho già un account' : 'Crea un nuovo account'}</button>
@@ -176,9 +192,10 @@ function Squadra({ cantiere }) {
       {errore && <p role="alert" className="text-sm text-red-700">{errore}</p>}
       <ul className="divide-y divide-stone-100">
         {lista.map((p) => (
-          <li key={p.email} className="flex items-center justify-between gap-3 py-2">
+          <li key={p.email} className="flex flex-wrap items-center justify-between gap-3 py-2">
             <div className="min-w-0"><p className="truncate font-medium">{p.nome || p.email}</p><p className="truncate text-sm text-stone-500">{p.nome ? p.email : 'Non ancora registrato'}</p></div>
             <button onClick={() => togli(p.email)} className="text-sm text-red-700 cursor-pointer">Togli</button>
+            {!p.nome && p.codice && <div className="basis-full"><LinkInvito email={p.email} codice={p.codice} /></div>}
           </li>
         ))}
       </ul>
@@ -329,7 +346,7 @@ function Inviti() {
   const carica = () => api('/inviti/lista').then(setLista).catch((x) => setErrore(x.message));
   useEffect(() => { carica(); }, []);
   const togli = async (email) => {
-    if (!window.confirm(`Togliere l'invito a ${email}?`)) return;
+    if (!window.confirm(`Togliere l'invito a ${email}? Non potrà più entrare nell'app.`)) return;
     try { await api('/inviti/elimina', { email }); carica(); } catch (x) { setErrore(x.message); }
   };
   return (
@@ -340,16 +357,19 @@ function Inviti() {
           <Form button="Invita" onSend={async (d) => { await api('/inviti/aggiungi', d); await carica(); setAperto(false); }}>
             <input name="email" type="email" placeholder="Email da invitare" required />
           </Form>
-          <p className="mt-3 text-sm text-stone-500">L’app non invia email: avvisa tu la persona di registrarsi su workless.day.</p>
+          <p className="mt-3 text-sm text-stone-500">Poi mandale il link che compare accanto al suo nome. Togliendo un invito, la persona non può più entrare.</p>
         </Pannello>
         <div className="space-y-2">
           {errore && <p role="alert" className="text-red-700">{errore}</p>}
           {!lista.length && <p className="vuoto">Nessun invitato.</p>}
           <ul className="space-y-2">
             {lista.map((i) => (
-              <li key={i.email} className="card flex items-center justify-between gap-3">
-                <div className="min-w-0"><p className="truncate font-medium">{i.email}</p><p className="text-sm text-stone-500">{i.iscritto ? 'Già registrato' : 'In attesa'}</p></div>
-                <button onClick={() => togli(i.email)} className="pericolo">Togli</button>
+              <li key={i.email} className="card space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0"><p className="truncate font-medium">{i.email}</p><p className="text-sm text-stone-500">{i.iscritto ? 'Già registrato' : 'In attesa'}</p></div>
+                  <button onClick={() => togli(i.email)} className="pericolo">Togli</button>
+                </div>
+                {!i.iscritto && i.codice && <LinkInvito email={i.email} codice={i.codice} />}
               </li>
             ))}
           </ul>

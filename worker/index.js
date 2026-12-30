@@ -29,20 +29,23 @@ app.use('*', async (c, next) => {
   }
   await next();
   c.header('Cache-Control', 'no-store');
+  c.header('X-Content-Type-Options', 'nosniff');
+  c.header('Strict-Transport-Security', 'max-age=31536000');
 });
 
 // EMAIL_AMMESSE: email dell'amministratore, impostata come Secret su Cloudflare
 const amministratore = (c, email) => (c.env.EMAIL_AMMESSE || '').toLowerCase().split(',').map((x) => x.trim()).filter(Boolean).includes(email);
 async function limita(c, chiave) {
   const da = Date.now() - 15 * 60 * 1000;
-  const { n } = await c.env.DB.prepare('SELECT COUNT(*) n FROM tentativi WHERE chiave=? AND quando>?').bind(chiave, da).first();
-  if (n >= 10) return true;
-  await c.env.DB.batch([
-    c.env.DB.prepare('DELETE FROM tentativi WHERE quando<=?').bind(da),
-    c.env.DB.prepare('INSERT INTO tentativi VALUES (?,?)').bind(chiave, Date.now()),
-  ]);
-  return false;
+  await c.env.DB.prepare('DELETE FROM tentativi WHERE quando<=?').bind(da).run();
+  // conteggio e inserimento in un'unica istruzione: richieste simultanee non superano il limite
+  const r = await c.env.DB.prepare('INSERT INTO tentativi SELECT ?1, ?2 WHERE (SELECT COUNT(*) FROM tentativi WHERE chiave=?1 AND quando>?3) < 10').bind(chiave, Date.now(), da).run();
+  return !r.meta.changes;
 }
+// può usare l'app l'amministratore oppure chi è ancora nell'elenco degli inviti
+const autorizzato = async (c, email) => amministratore(c, email) || !!(await c.env.DB.prepare('SELECT 1 x FROM inviti WHERE email=?').bind(email).first());
+// crea l'invito; a chi non ha un account serve il codice contenuto nel link
+const invita = (c, email) => c.env.DB.prepare('INSERT OR IGNORE INTO inviti (email,data,codice) VALUES (?1,?2,CASE WHEN EXISTS (SELECT 1 FROM utenti WHERE email=?1) THEN NULL ELSE ?3 END)').bind(email, Date.now(), rnd(16)).run();
 async function apriSessione(c, utenteId) {
   const token = rnd(32);
   await c.env.DB.prepare('INSERT INTO sessioni VALUES (?,?,?)').bind(await sha(token), utenteId, Date.now() + 30 * 864e5).run();
@@ -54,10 +57,11 @@ app.post('/registrati', async (c) => {
   const nome = testo(b.nome, 60), email = testo(b.email).toLowerCase(), password = typeof b.password === 'string' ? b.password : '';
   if (!nome || !/^\S+@\S+\.\S+$/.test(email) || password.length < 10 || password.length > 128) return c.json({ error: 'Inserisci nome, email valida e una password di almeno 10 caratteri' }, 400);
   if (await limita(c, 'reg:' + (c.req.header('CF-Connecting-IP') || 'locale'))) return c.json({ error: 'Troppi tentativi, riprova tra 15 minuti' }, 429);
-  if (!amministratore(c, email) && !(await c.env.DB.prepare('SELECT 1 x FROM inviti WHERE email=?').bind(email).first())) return c.json({ error: 'Iscrizione solo su invito: chiedi di essere invitato' }, 403);
+  if (!amministratore(c, email) && !(await c.env.DB.prepare('SELECT 1 x FROM inviti WHERE email=? AND codice=?').bind(email, testo(b.codice, 64)).first())) return c.json({ error: 'Per registrarti apri il link di invito che hai ricevuto, oppure chiedine uno nuovo' }, 403);
   const id = crypto.randomUUID(), sale = rnd(16);
   const r = await c.env.DB.prepare('INSERT OR IGNORE INTO utenti VALUES (?,?,?,?,?)').bind(id, nome, email, await hashPassword(password, sale), sale).run();
   if (!r.meta.changes) return c.json({ error: 'Registrazione non riuscita. Hai già un account?' }, 409);
+  await c.env.DB.prepare('UPDATE inviti SET codice=NULL WHERE email=?').bind(email).run();
   await apriSessione(c, id);
   return c.json({ nome });
 });
@@ -69,6 +73,7 @@ app.post('/accedi', async (c) => {
   const u = await c.env.DB.prepare('SELECT * FROM utenti WHERE email=?').bind(email).first();
   const h = await hashPassword(String(b.password || '').slice(0, 128), u?.sale || 'nessuno');
   if (!u || h !== u.hash) return c.json({ error: 'Email o password errate' }, 401);
+  if (!(await autorizzato(c, u.email))) return c.json({ error: 'Il tuo accesso è stato disattivato' }, 403);
   await apriSessione(c, u.id);
   return c.json({ nome: u.nome });
 });
@@ -76,7 +81,7 @@ app.post('/accedi', async (c) => {
 app.use('*', async (c, next) => {
   const token = getCookie(c, 'sessione');
   const u = token && await c.env.DB.prepare('SELECT u.id, u.nome, u.email FROM sessioni s JOIN utenti u ON u.id=s.utente_id WHERE s.token=? AND s.scade>?').bind(await sha(token), Date.now()).first();
-  if (!u) return c.json({ error: 'Accedi per continuare' }, 401);
+  if (!u || !(await autorizzato(c, u.email))) return c.json({ error: 'Accedi per continuare' }, 401);
   c.set('utente', u);
   await next();
 });
@@ -106,18 +111,21 @@ app.use('/inviti/*', async (c, next) => {
   await next();
 });
 app.get('/inviti/lista', async (c) => {
-  const { results } = await c.env.DB.prepare('SELECT i.email, u.id IS NOT NULL iscritto FROM inviti i LEFT JOIN utenti u ON u.email=i.email ORDER BY i.email').all();
-  return c.json(results);
+  const { results } = await c.env.DB.prepare('SELECT i.email, i.codice, u.id IS NOT NULL iscritto FROM inviti i LEFT JOIN utenti u ON u.email=i.email ORDER BY i.email').all();
+  return c.json(results.filter((i) => !amministratore(c, i.email)));
 });
 app.post('/inviti/aggiungi', async (c) => {
   const email = testo((await c.req.json().catch(() => ({}))).email).toLowerCase();
   if (!/^\S+@\S+\.\S+$/.test(email)) return c.json({ error: 'Email non valida' }, 400);
-  await c.env.DB.prepare('INSERT OR IGNORE INTO inviti VALUES (?,?)').bind(email, Date.now()).run();
+  await invita(c, email);
   return c.json({ ok: true });
 });
 app.post('/inviti/elimina', async (c) => {
   const email = testo((await c.req.json().catch(() => ({}))).email).toLowerCase();
-  await c.env.DB.prepare('DELETE FROM inviti WHERE email=?').bind(email).run();
+  await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM inviti WHERE email=?').bind(email),
+    c.env.DB.prepare('DELETE FROM sessioni WHERE utente_id IN (SELECT id FROM utenti WHERE email=?)').bind(email),
+  ]);
   return c.json({ ok: true });
 });
 app.post('/esci', async (c) => {
@@ -279,8 +287,10 @@ app.post('/spese/:id/elimina', async (c) => {
 const squadra = async (c) => (await mio(c))?.proprietario;
 app.get('/cantieri/:id/squadra', async (c) => {
   if (!(await squadra(c))) return c.json({ error: 'Non autorizzato' }, 403);
-  const { results } = await c.env.DB.prepare('SELECT m.email, u.nome FROM membri m LEFT JOIN utenti u ON u.email=m.email WHERE m.cantiere_id=? ORDER BY m.email').bind(c.req.param('id')).all();
-  return c.json(results);
+  const { results } = await c.env.DB.prepare('SELECT m.email, u.nome, i.codice FROM membri m LEFT JOIN utenti u ON u.email=m.email LEFT JOIN inviti i ON i.email=m.email WHERE m.cantiere_id=? ORDER BY m.email').bind(c.req.param('id')).all();
+  // il link di invito lo vede solo l'amministratore
+  const admin = amministratore(c, c.get('utente').email);
+  return c.json(results.map((p) => ({ ...p, codice: admin ? p.codice : null })));
 });
 app.post('/cantieri/:id/squadra', async (c) => {
   if (!(await squadra(c))) return c.json({ error: 'Non autorizzato' }, 403);
@@ -288,7 +298,7 @@ app.post('/cantieri/:id/squadra', async (c) => {
   if (!/^\S+@\S+\.\S+$/.test(email) || email === io) return c.json({ error: 'Inserisci l’email di un’altra persona' }, 400);
   await c.env.DB.prepare('INSERT OR IGNORE INTO membri VALUES (?,?)').bind(c.req.param('id'), email).run();
   // solo l'amministratore può autorizzare nuove iscrizioni
-  if (amministratore(c, io)) await c.env.DB.prepare('INSERT OR IGNORE INTO inviti VALUES (?,?)').bind(email, Date.now()).run();
+  if (amministratore(c, io)) await invita(c, email);
   return c.json({ ok: true });
 });
 app.post('/cantieri/:id/squadra/togli', async (c) => {
