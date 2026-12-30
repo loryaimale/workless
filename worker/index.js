@@ -397,5 +397,80 @@ app.post('/cantieri/:id/note/:nota/elimina', async (c) => {
   return c.json({ ok: true });
 });
 
+// ---- lista acquisti e catalogo prodotti ----
+const UNITA = ['pz', 'sacchi', 'scatole', 'm', 'm²', 'm³', 'kg', 'litri'];
+const soloAdmin = async (c, next) => {
+  if (!amministratore(c, c.get('utente').email)) return c.json({ error: 'Non autorizzato' }, 403);
+  await next();
+};
+const nuovoProdotto = (c, nome, unita) => [
+  c.env.DB.prepare('INSERT OR IGNORE INTO prodotti VALUES (?,?,?)').bind(crypto.randomUUID(), nome, unita),
+  c.env.DB.prepare('DELETE FROM proposte WHERE nome=?').bind(nome),
+];
+
+app.get('/prodotti', async (c) => {
+  const { results } = await c.env.DB.prepare('SELECT id, nome, unita FROM prodotti ORDER BY nome').all();
+  return c.json(results);
+});
+app.post('/prodotti', soloAdmin, async (c) => {
+  const b = await corpo(c);
+  const nomi = String(b.nomi || '').split('\n').map((x) => testo(x, 80)).filter(Boolean);
+  if (!nomi.length || nomi.length > 200 || !UNITA.includes(b.unita)) return c.json({ error: 'Scrivi da 1 a 200 prodotti, uno per riga' }, 400);
+  await c.env.DB.batch(nomi.flatMap((n) => nuovoProdotto(c, n, b.unita)));
+  return c.json({ ok: true });
+});
+app.post('/prodotti/:id/elimina', soloAdmin, async (c) => {
+  await c.env.DB.prepare('DELETE FROM prodotti WHERE id=?').bind(c.req.param('id')).run();
+  return c.json({ ok: true });
+});
+app.get('/proposte', soloAdmin, async (c) => {
+  const { results } = await c.env.DB.prepare('SELECT p.id, p.nome, p.unita, u.nome autore FROM proposte p LEFT JOIN utenti u ON u.id=p.autore_id ORDER BY p.data').all();
+  return c.json(results);
+});
+app.post('/proposte/:id/approva', soloAdmin, async (c) => {
+  const p = await c.env.DB.prepare('SELECT nome, unita FROM proposte WHERE id=?').bind(c.req.param('id')).first();
+  if (p) await c.env.DB.batch(nuovoProdotto(c, p.nome, p.unita));
+  return c.json({ ok: true });
+});
+app.post('/proposte/:id/ignora', soloAdmin, async (c) => {
+  await c.env.DB.prepare('DELETE FROM proposte WHERE id=?').bind(c.req.param('id')).run();
+  return c.json({ ok: true });
+});
+
+app.get('/cantieri/:id/acquisti', async (c) => {
+  const k = await mio(c);
+  if (!k) return c.json({ error: 'Cantiere non trovato' }, 404);
+  const { results } = await c.env.DB.prepare('SELECT a.id, a.nome, a.quantita, a.unita, a.comprato, a.autore_id, u.nome autore FROM acquisti a LEFT JOIN utenti u ON u.id=a.autore_id WHERE a.cantiere_id=? ORDER BY a.data DESC').bind(k.id).all();
+  return c.json(results.map((v) => ({ ...v, puo: puo(c, k, v.autore_id) })));
+});
+app.post('/cantieri/:id/acquisti', async (c) => {
+  const k = await mio(c);
+  if (!k) return c.json({ error: 'Cantiere non trovato' }, 404);
+  const b = await corpo(c), utente = c.get('utente');
+  let nome = testo(b.nome, 80);
+  const quantita = Number(String(b.quantita ?? '').replace(',', '.'));
+  if (!nome || !(quantita > 0 && quantita <= 1e6) || !UNITA.includes(b.unita)) return c.json({ error: 'Controlla prodotto e quantità' }, 400);
+  const noto = await c.env.DB.prepare('SELECT nome FROM prodotti WHERE nome=?').bind(nome).first();
+  if (noto) nome = noto.nome;
+  const comandi = [c.env.DB.prepare('INSERT INTO acquisti (id,cantiere_id,nome,quantita,unita,data,autore_id) VALUES (?,?,?,?,?,?,?)').bind(crypto.randomUUID(), k.id, nome, quantita, b.unita, Date.now(), utente.id)];
+  // voce fuori catalogo scritta da un operatore: arriva all'amministratore come proposta
+  if (!noto && !amministratore(c, utente.email)) comandi.push(c.env.DB.prepare('INSERT OR IGNORE INTO proposte VALUES (?,?,?,?,?)').bind(crypto.randomUUID(), nome, b.unita, utente.id, Date.now()));
+  await c.env.DB.batch(comandi);
+  return c.json({ ok: true });
+});
+// la spunta può metterla chiunque lavori al cantiere
+app.post('/cantieri/:id/acquisti/:voce/comprato', async (c) => {
+  const k = await mio(c);
+  if (!k) return c.json({ error: 'Cantiere non trovato' }, 404);
+  await c.env.DB.prepare('UPDATE acquisti SET comprato=? WHERE id=? AND cantiere_id=?').bind((await corpo(c)).comprato === true ? 1 : 0, c.req.param('voce'), k.id).run();
+  return c.json({ ok: true });
+});
+app.post('/cantieri/:id/acquisti/:voce/elimina', async (c) => {
+  const k = await mio(c);
+  if (!k) return c.json({ error: 'Cantiere non trovato' }, 404);
+  await c.env.DB.prepare('DELETE FROM acquisti WHERE id=?1 AND cantiere_id=?2 AND (?3 OR autore_id=?4)').bind(c.req.param('voce'), k.id, k.proprietario, c.get('utente').id).run();
+  return c.json({ ok: true });
+});
+
 app.onError((e, c) => { console.error(e); return c.json({ error: 'Errore del server' }, 500); });
 export default app;

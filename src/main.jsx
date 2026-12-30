@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import './style.css';
 import { leggiVcard, numero } from './vcard.js';
 import Crono from './crono.jsx';
+import Acquisti, { Prodotti } from './acquisti.jsx';
 import { Icona, Pannello, Colonne } from './ui.jsx';
 
 async function api(path, body) {
@@ -284,7 +285,7 @@ function Spese({ c, onChange }) {
   );
 }
 
-const SCHEDE = ['Lavori', 'Note', 'Spese', 'File', 'Persone'];
+const SCHEDE = ['Lavori', 'Note', 'Acquisti', 'Spese', 'File', 'Persone'];
 
 function Dettaglio({ c, onBack, onChange }) {
   const [scheda, setScheda] = useState(SCHEDE[0]);
@@ -324,11 +325,12 @@ function Dettaglio({ c, onBack, onChange }) {
         <Barra {...c} />
         {c.indirizzo && <p className="mt-2 text-sm text-amber-900">{c.indirizzo}</p>}
       </div>
-      <div role="tablist" className="sticky top-2 z-10 grid grid-cols-5 gap-1 rounded-2xl border border-stone-200 bg-white p-1">
+      <div role="tablist" className="sticky top-2 z-10 grid grid-cols-3 md:grid-cols-6 gap-1 rounded-2xl border border-stone-200 bg-white p-1">
         {SCHEDE.map((x) => (
           <button key={x} role="tab" aria-selected={scheda === x} onClick={() => setScheda(x)} className={`cursor-pointer rounded-xl py-2 text-sm font-medium ${scheda === x ? 'bg-amber-500 text-amber-950' : 'text-stone-600 hover:bg-stone-100'}`}>{x}</button>
         ))}
       </div>
+      {scheda === 'Acquisti' && <Acquisti cantiere={c.id} api={api} Form={Form} />}
       {scheda === 'Spese' && <Spese c={c} onChange={onChange} />}
       {scheda === 'Lavori' && <Crono cantiere={c.id} api={api} />}
       {scheda === 'Note' && <Note cantiere={c.id} />}
@@ -512,7 +514,7 @@ function Cantieri({ nome, admin, onExit }) {
       catch { campo.value = `${punto.lat.toFixed(6)}, ${punto.lng.toFixed(6)}`; setCercoVia('Via non trovata: ho scritto le coordinate.'); }
     }, () => setCercoVia('Posizione non disponibile: controlla i permessi del browser.'), { enableHighAccuracy: true, timeout: 15000 });
   };
-  const voci = [['cantieri', 'Cantieri'], ['rubrica', 'Rubrica'], ...(admin ? [['inviti', 'Inviti']] : []), ['profilo', 'Profilo']];
+  const voci = [['cantieri', 'Cantieri'], ['rubrica', 'Rubrica'], ...(admin ? [['prodotti', 'Prodotti'], ['inviti', 'Inviti']] : []), ['profilo', 'Profilo']];
   const trovati = (lista || []).filter((c) => `${c.nome} ${c.indirizzo || ''}`.toLowerCase().includes(cerca.trim().toLowerCase()));
   return (
     <div className="md:flex">
@@ -525,6 +527,7 @@ function Cantieri({ nome, admin, onExit }) {
       <main className="mx-auto w-full min-w-0 max-w-5xl px-4 pb-40 pt-4 md:px-8 md:pb-10 md:pt-6">
         {pagina === 'rubrica' && <Rubrica />}
         {pagina === 'inviti' && <Inviti />}
+        {pagina === 'prodotti' && <Prodotti api={api} Form={Form} />}
         {pagina === 'profilo' && (
           <div className="max-w-md space-y-4">
             <h2 className="text-2xl font-bold">Profilo</h2>

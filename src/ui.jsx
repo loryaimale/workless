@@ -2,6 +2,7 @@ const DISEGNI = {
   cantieri: 'M4 21V5l8-3 8 3v16M9 21v-5h6v5M8 8h2M14 8h2M8 12h2M14 12h2',
   rubrica: 'M6 3h13v18H6zM3 8h3M3 16h3M12.5 8.5a2 2 0 1 0 0 4 2 2 0 0 0 0-4M9 17c1-3 6-3 7 0',
   inviti: 'M9 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8M2 21c1-7 13-7 14 0M19 8v6M16 11h6',
+  prodotti: 'M3 4h2l2.5 12h10l2.5-8H6.5M9 20h.01M17 20h.01',
   profilo: 'M12 3a5 5 0 1 0 0 10 5 5 0 0 0 0-10M3 22c2-8 16-8 18 0',
 };
 
