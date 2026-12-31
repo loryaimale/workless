@@ -5,7 +5,7 @@ import qrcode from 'qrcode-generator';
 
 const immagine = (testo) => { const q = qrcode(0, 'M'); q.addData(testo); q.make(); return q.createDataURL(4, 8); };
 const copia = (testo) => navigator.clipboard.writeText(testo).catch(() => window.prompt('Copia', testo));
-export const CampoCodice = ({ testo = 'Codice a 6 cifre' }) => <input name="codice" inputMode="numeric" autoComplete="one-time-code" placeholder={testo} aria-label={testo} maxLength="12" required />;
+export const CampoCodice = ({ testo = 'Codice a 6 cifre' }) => <input name="codice" inputMode={testo === 'Codice' ? 'text' : 'numeric'} autoComplete="one-time-code" placeholder={testo} aria-label={testo} maxLength="12" required />;
 
 function Emergenza({ codici, onFine }) {
   const testo = `Codici di emergenza WorkLess (ognuno vale una volta sola)\n\n${codici.join('\n')}\n`;
@@ -155,5 +155,98 @@ export function Impronta({ api, Form }) {
         ) : <button className="btn w-full" onClick={() => setAperto(true)}>Attiva su questo dispositivo</button>}
       <p className="text-xs text-stone-500">Il volto e l’impronta restano sul tuo dispositivo: WorkLess non li riceve.</p>
     </div>
+  );
+}
+
+const Nuova = () => <input name="password" type="password" placeholder="Nuova password (almeno 10 caratteri)" aria-label="Nuova password" autoComplete="new-password" minLength="10" maxLength="128" required />;
+const quando = (t) => (t ? new Date(t).toLocaleString('it-IT', { dateStyle: 'short', timeStyle: 'short' }) : 'prima di questo aggiornamento');
+
+// riquadro nel Profilo: password e dispositivi collegati
+export function Account({ api, Form, email, senzaVecchia }) {
+  const [aperto, setAperto] = useState(false);
+  const [fatto, setFatto] = useState(false);
+  const [lista, setLista] = useState([]);
+  const [errore, setErrore] = useState('');
+  const carica = () => api('/dispositivi').then(setLista).catch((x) => setErrore(x.message));
+  useEffect(() => { carica(); }, []);
+  const esci = async (id, domanda) => {
+    if (!(await conferma(domanda, 'Esci'))) return;
+    try { await api('/dispositivi/esci', { id }); setErrore(''); } catch (x) { setErrore(x.message); }
+    carica();
+  };
+  return (
+    <>
+      <div className="card space-y-3">
+        <h3 className="font-semibold">Password</h3>
+        {fatto && <p role="status" className="text-sm text-emerald-800">Password cambiata. Gli altri dispositivi sono stati scollegati.</p>}
+        {aperto ? (
+          <>
+            <Form button="Salva la nuova password" onSend={async (d) => { await api('/password/cambia', d); setAperto(false); setFatto(true); await carica(); }}>
+              <input type="email" value={email} autoComplete="username" readOnly hidden />
+              {senzaVecchia ? <p className="text-sm text-stone-600">Sei entrato con Face ID o impronta: non serve quella vecchia.</p>
+                : <input name="vecchia" type="password" placeholder="Password attuale" aria-label="Password attuale" autoComplete="current-password" required />}
+              <Nuova />
+            </Form>
+            <button className="azione" onClick={() => setAperto(false)}>Annulla</button>
+          </>
+        ) : <button className="btn2 w-full !py-3" onClick={() => { setAperto(true); setFatto(false); }}>Cambia password</button>}
+      </div>
+      <div className="card space-y-3">
+        <h3 className="font-semibold">Dispositivi collegati</h3>
+        {errore && <p role="alert" className="text-sm text-red-700">{errore}</p>}
+        <ul className="divide-y divide-stone-100">
+          {lista.map((d) => (
+            <li key={d.id} className="flex items-center justify-between gap-3 py-2">
+              <div><p className="font-medium">{d.dispositivo || 'Dispositivo'}</p><p className="text-sm text-stone-500">{d.attuale ? 'Questo dispositivo' : `Usato: ${quando(d.usata)}`}</p></div>
+              {!d.attuale && <button className="pericolo" onClick={() => esci(d.id, 'Scollegare questo dispositivo?')}>Scollega</button>}
+            </li>
+          ))}
+        </ul>
+        {lista.length > 1 && <button className="btn2 w-full !py-3" onClick={() => esci('', 'Uscire da tutti gli altri dispositivi?')}>Esci da tutti gli altri</button>}
+      </div>
+    </>
+  );
+}
+
+// nelle pagine Inviti e Aziende: crea il link da mandare a chi ha dimenticato la password
+export function LinkPassword({ api, path, email }) {
+  const [link, setLink] = useState('');
+  const [copiato, setCopiato] = useState(false);
+  const [errore, setErrore] = useState('');
+  const crea = async () => {
+    if (!(await conferma(`Creare un link per far scegliere una nuova password a ${email}?`, 'Crea link'))) return;
+    try { const { token } = await api(path, { email }); setLink(`${window.location.origin}/#reimposta=${token}`); setErrore(''); } catch (x) { setErrore(x.message); }
+  };
+  if (!link) return (<div><button className="azione" onClick={crea}>Password dimenticata?</button>{errore && <p role="alert" className="text-sm text-red-700">{errore}</p>}</div>);
+  return (
+    <div className="space-y-2 rounded-xl bg-amber-50 p-3">
+      <p className="text-sm">Mandalo solo a {email}. Vale 24 ore, una volta sola.</p>
+      <div className="flex flex-wrap gap-2">
+        <a className="rounded-xl bg-emerald-100 px-3 py-2 text-sm font-semibold text-emerald-900" href={`https://wa.me/?text=${encodeURIComponent(`Per scegliere una nuova password su WorkLess apri questo link (vale 24 ore): ${link}`)}`} target="_blank" rel="noreferrer">Invia su WhatsApp</a>
+        <button type="button" className="btn2" onClick={() => copia(link).then(() => setCopiato(true))}>{copiato ? 'Copiato ✓' : 'Copia link'}</button>
+      </div>
+    </div>
+  );
+}
+
+// schermata aperta dal link
+export function Reimposta({ api, Form, token, onFine }) {
+  const [nuova, setNuova] = useState('');
+  const [fatto, setFatto] = useState(false);
+  const invia = async (d) => {
+    const r = await api('/password/reimposta', { token, password: nuova, ...d });
+    if (r.serveCodice) setNuova(d.password); else setFatto(true);
+  };
+  return (
+    <main className="mx-auto max-w-sm px-4 py-16 space-y-5">
+      <h1 className="text-center text-4xl font-bold text-amber-500">WorkLess</h1>
+      <div className="card space-y-4" data-occupato>
+        <h2 className="text-xl font-bold">Nuova password</h2>
+        {fatto ? (<><p>Fatto. Ora puoi entrare con la nuova password.</p><button className="btn w-full" onClick={onFine}>Vai all’accesso</button></>)
+          : nuova ? <Form key="codice" button="Conferma" onSend={invia}><p className="text-sm text-stone-600">Scrivi il codice della tua app, oppure un codice di emergenza.</p><CampoCodice testo="Codice" /></Form>
+          : <Form key="password" button="Salva" onSend={invia}><Nuova /></Form>}
+        {!fatto && <button className="azione" onClick={onFine}>Annulla</button>}
+      </div>
+    </main>
   );
 }

@@ -11,7 +11,7 @@ import Preventivi from './preventivi.jsx';
 import Aziende from './aziende.jsx';
 import { Icona, Pannello, Colonne } from './ui.jsx';
 import { conferma } from './conferma.js';
-import { Attiva, Sicurezza, CampoCodice, Impronta, EntraConImpronta } from './sicurezza.jsx';
+import { Attiva, Sicurezza, CampoCodice, Impronta, EntraConImpronta, Account, LinkPassword, Reimposta } from './sicurezza.jsx';
 
 const RUOLI = { operaio: 'Operaio', ufficio: 'Ufficio', amministrazione: 'Amministrazione', responsabile: 'Responsabile', admin: 'Host' };
 const SceltaRuolo = (props) => <select name="ruolo" aria-label="Ruolo" {...props}>{['operaio', 'ufficio', 'amministrazione'].map((r) => <option key={r} value={r}>{RUOLI[r]}</option>)}</select>;
@@ -413,6 +413,7 @@ function Inviti() {
                 </div>
                 {i.ruolo !== 'responsabile' && <label className="flex items-center gap-3 text-sm">Ruolo<SceltaRuolo value={i.ruolo} onChange={async (e) => { try { await api('/inviti/ruolo', { email: i.email, ruolo: e.target.value }); setErrore(''); } catch (x) { setErrore(x.message); } carica(); }} /></label>}
                 {!i.iscritto && i.codice && <LinkInvito email={i.email} codice={i.codice} />}
+                {!!i.iscritto && i.ruolo !== 'responsabile' && <LinkPassword api={api} path="/inviti/reimposta" email={i.email} />}
                 {!!i.dueFattori && i.ruolo !== 'responsabile' && <button className="azione" onClick={async () => { if (!(await conferma(`Azzerare codice e Face ID di ${i.email}? Fallo solo se ha perso il telefono.`, 'Azzera'))) return; try { await api('/inviti/azzera-codice', { email: i.email }); setErrore(''); } catch (x) { setErrore(x.message); } carica(); }}>Azzera accessi (telefono perso)</button>}
               </li>
             ))}
@@ -552,7 +553,7 @@ function Backup() {
   );
 }
 
-function Cantieri({ nome, admin, host, azienda, ruolo, onExit, email, codice, onCambiato }) {
+function Cantieri({ nome, admin, host, azienda, ruolo, onExit, email, codice, onCambiato, senzaVecchia }) {
   const [pagina, setPagina] = useState(() => ricordato('pagina', 'cantieri'));
   const [lista, setLista] = useState(null);
   const [id, setId] = useState(() => ricordato('cantiere', null));
@@ -619,6 +620,7 @@ function Cantieri({ nome, admin, host, azienda, ruolo, onExit, email, codice, on
             <h2 className="text-2xl font-bold">Profilo</h2>
             <div className="card space-y-4"><p>Ciao <span className="font-semibold">{nome}</span><span className="block text-sm text-stone-500">Ruolo: {RUOLI[ruolo]}</span>{azienda && <span className="block text-sm text-stone-500">Azienda: {azienda}</span>}</p><button onClick={onExit} className="btn2 w-full !py-3">Esci dall’account</button></div>
             <Impronta api={api} Form={Form} />
+            <Account api={api} Form={Form} email={email} senzaVecchia={senzaVecchia} />
             <Sicurezza api={api} Form={Form} email={email} codice={codice} onCambiato={onCambiato} />
             {host && <Backup />}
           </div>
@@ -677,6 +679,13 @@ function App() {
   const [obbligo, setObbligo] = useState(false);
   if (io?.codice.obbligatorio && !io.codice.attivo && !obbligo) setObbligo(true);
   if (!io && obbligo) setObbligo(false);
+  const [reimposta, setReimposta] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get('reimposta'));
+  useEffect(() => {
+    const leggi = () => setReimposta(new URLSearchParams(window.location.hash.slice(1)).get('reimposta'));
+    window.addEventListener('hashchange', leggi);
+    return () => window.removeEventListener('hashchange', leggi);
+  }, []);
+  if (reimposta) return <Reimposta api={api} Form={Form} token={reimposta} onFine={() => { window.history.replaceState(null, '', window.location.pathname); setReimposta(null); setIo(undefined); api('/io').then(setIo).catch(() => setIo(null)); }} />;
   if (io === undefined) return null;
   const ricarica = () => api('/io').then(setIo).catch(() => {});
   const esci = async () => { try { await api('/esci', {}); sessionStorage.clear(); setIo(null); } catch (x) { window.alert(x.message); } };
@@ -692,6 +701,6 @@ function App() {
       <button className="azione" onClick={esci}>Esci</button>
     </main>
   );
-  return <Cantieri nome={io.nome} email={io.email} codice={io.codice} onCambiato={ricarica} admin={io.admin} host={io.host} azienda={io.azienda} ruolo={io.ruolo} onExit={esci} />;
+  return <Cantieri nome={io.nome} email={io.email} codice={io.codice} onCambiato={ricarica} senzaVecchia={io.senzaVecchia} admin={io.admin} host={io.host} azienda={io.azienda} ruolo={io.ruolo} onExit={esci} />;
 }
 createRoot(document.getElementById('root')).render(<App />);

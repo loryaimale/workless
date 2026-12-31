@@ -16,7 +16,7 @@ async function chiavi(bucket, prefix) {
 }
 
 async function database(env, adesso) {
-  const { results } = await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite%' AND name NOT LIKE '\\_%' ESCAPE '\\' AND name NOT IN ('d1_migrations','sessioni','tentativi','sfide') ORDER BY name").all();
+  const { results } = await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite%' AND name NOT LIKE '\\_%' ESCAPE '\\' AND name NOT IN ('d1_migrations','sessioni','tentativi','sfide','reimposta') ORDER BY name").all();
   const parti = [];
   let righe = 0;
   for (const { name } of results) {

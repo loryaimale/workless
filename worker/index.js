@@ -64,9 +64,16 @@ async function invita(c, email, azienda) {
   return !!(await c.env.DB.prepare('SELECT 1 x FROM inviti WHERE email=? AND azienda_id=?').bind(email, azienda).first());
 }
 const ALTRA = 'Questa email non si può invitare: è già usata altrove';
-async function apriSessione(c, utenteId) {
-  const token = rnd(32);
-  await c.env.DB.prepare('INSERT INTO sessioni VALUES (?,?,?)').bind(await sha(token), utenteId, Date.now() + 30 * 864e5).run();
+// nome leggibile del dispositivo, ricavato dal browser
+const dispositivo = (c) => {
+  const a = c.req.header('User-Agent') || '';
+  const cosa = ['iPhone', 'iPad', 'Android', 'Macintosh', 'Windows', 'Linux'].find((n) => a.includes(n)) || 'Dispositivo';
+  const con = [['Edg', 'Edge'], ['Firefox', 'Firefox'], ['FxiOS', 'Firefox'], ['CriOS', 'Chrome'], ['Chrome', 'Chrome'], ['Safari', 'Safari']].find(([k]) => a.includes(k));
+  return `${cosa === 'Macintosh' ? 'Mac' : cosa}${con ? ` · ${con[1]}` : ''}`;
+};
+async function apriSessione(c, utenteId, metodo = 'password') {
+  const token = rnd(32), ora = Date.now();
+  await c.env.DB.prepare('INSERT INTO sessioni (token,utente_id,scade,creata,usata,dispositivo,metodo) VALUES (?,?,?,?,?,?,?)').bind(await sha(token), utenteId, ora + 30 * 864e5, ora, ora, dispositivo(c), metodo).run();
   setCookie(c, 'sessione', token, { httpOnly: true, secure: true, sameSite: 'Strict', path: '/', maxAge: 30 * 86400 });
 }
 
@@ -136,18 +143,48 @@ app.post('/passkey/accesso', async (c) => {
   const u = await riconosci(c, b.risposta);
   if (!u) return c.json({ error: 'Accesso non riconosciuto. Entra con email e password' }, 401);
   if (!(await accessoDi(c, u.email))) return c.json({ error: 'Il tuo accesso è stato disattivato' }, 403);
-  await apriSessione(c, u.id);
+  await apriSessione(c, u.id, 'passkey');
   return c.json({ nome: u.nome });
+});
+
+// ---- link per reimpostare la password ----
+const validaPassword = (p) => typeof p === 'string' && p.length >= 10 && p.length <= 128;
+async function cambiaPassword(c, id, password, tieni = '') {
+  const sale = rnd(16), db = c.env.DB;
+  await db.batch([
+    db.prepare('UPDATE utenti SET hash=?, sale=? WHERE id=?').bind(await hashPassword(password, sale), sale, id),
+    db.prepare('DELETE FROM sessioni WHERE utente_id=? AND token<>?').bind(id, tieni),
+    db.prepare('DELETE FROM reimposta WHERE utente_id=?').bind(id),
+  ]);
+}
+app.post('/password/reimposta', async (c) => {
+  const b = await c.req.json().catch(() => ({}));
+  if (await limita(c, 'rei:' + (c.req.header('CF-Connecting-IP') || 'locale'), 20)) return c.json({ error: 'Troppi tentativi, riprova tra 15 minuti' }, 429);
+  const hash = await sha(testo(b.token, 64));
+  const u = await c.env.DB.prepare('SELECT u.id, u.email FROM reimposta r JOIN utenti u ON u.id=r.utente_id WHERE r.hash=? AND r.scade>?').bind(hash, Date.now()).first();
+  if (!u || !(await accessoDi(c, u.email))) return c.json({ error: 'Link scaduto o già usato: chiedine uno nuovo' }, 410);
+  if (!validaPassword(b.password)) return c.json({ error: 'La password deve avere almeno 10 caratteri' }, 400);
+  const f = await fattore(c, u.id);
+  if (f?.attivo) {
+    if (!b.codice) return c.json({ serveCodice: true });
+    if (await limita(c, 'cod:' + u.id)) return c.json({ error: 'Troppi tentativi, riprova tra 15 minuti' }, 429);
+    if (!(await codiceGiusto(c, f, b.codice))) return c.json({ error: 'Codice non valido' }, 401);
+  }
+  // il link si consuma una volta sola, anche con due richieste insieme
+  if (!(await c.env.DB.prepare('DELETE FROM reimposta WHERE hash=?').bind(hash).run()).meta.changes) return c.json({ error: 'Link già usato' }, 410);
+  await cambiaPassword(c, u.id, b.password);
+  return c.json({ ok: true });
 });
 
 app.use('*', async (c, next) => {
   const token = getCookie(c, 'sessione');
-  const u = token && await c.env.DB.prepare('SELECT u.id, u.nome, u.email FROM sessioni s JOIN utenti u ON u.id=s.utente_id WHERE s.token=? AND s.scade>?').bind(await sha(token), Date.now()).first();
+  const u = token && await c.env.DB.prepare('SELECT u.id, u.nome, u.email, s.token, s.usata, s.creata, s.metodo FROM sessioni s JOIN utenti u ON u.id=s.utente_id WHERE s.token=? AND s.scade>?').bind(await sha(token), Date.now()).first();
   const a = u && await accessoDi(c, u.email);
   if (!a) return c.json({ error: 'Accedi per continuare' }, 401);
   c.set('utente', u);
   c.set('ruolo', a.ruolo);
   c.set('azienda', a.azienda);
+  if (Date.now() - (u.usata || 0) > 36e5) await c.env.DB.prepare('UPDATE sessioni SET usata=? WHERE token=?').bind(Date.now(), u.token).run();
   // Host e responsabili devono avere il codice: finché non lo attivano non vedono altro
   if ((a.ruolo === 'admin' || a.ruolo === 'responsabile') && configurato(c.env) && !/^\/api\/(io|esci|2fa\/(inizia|conferma))$/.test(c.req.path) && !(await fattore(c, u.id))?.attivo) return c.json({ error: 'Attiva prima il codice a 6 cifre' }, 403);
   await next();
@@ -162,9 +199,11 @@ app.get('/io', async (c) => {
   const f = await fattore(c, id);
   const rimasti = await c.env.DB.prepare('SELECT COUNT(*) n FROM codici_emergenza WHERE utente_id=?').bind(id).first();
   const codice = { disponibile: configurato(c.env), attivo: !!f?.attivo, obbligatorio: capo(c) && configurato(c.env), emergenza: rimasti.n };
-  return c.json({ nome, email, admin: capo(c), host: host(c), ruolo: c.get('ruolo'), azienda: a?.nome || '', codice });
+  return c.json({ nome, email, senzaVecchia: appenaConImpronta(c), admin: capo(c), host: host(c), ruolo: c.get('ruolo'), azienda: a?.nome || '', codice });
 });
 
+// entrati da poco con Face ID / impronta: si può scegliere una password nuova senza la vecchia
+const appenaConImpronta = (c) => c.get('utente').metodo === 'passkey' && Date.now() - c.get('utente').creata < 15 * 60e3;
 // password di chi è già dentro, richiesta prima delle operazioni delicate
 async function passwordGiusta(c, password) {
   const u = await c.env.DB.prepare('SELECT hash, sale FROM utenti WHERE id=?').bind(c.get('utente').id).first();
@@ -255,6 +294,39 @@ app.post('/passkey/elimina', async (c) => {
   return c.json({ ok: true });
 });
 
+app.post('/password/cambia', async (c) => {
+  const b = await c.req.json().catch(() => ({}));
+  const u = c.get('utente');
+  if (await limita(c, '2fa:' + u.id)) return c.json({ error: 'Troppi tentativi, riprova tra 15 minuti' }, 429);
+  if (!appenaConImpronta(c) && !(await passwordGiusta(c, b.vecchia))) return c.json({ error: 'La password attuale non è giusta' }, 403);
+  if (!validaPassword(b.password)) return c.json({ error: 'La nuova password deve avere almeno 10 caratteri' }, 400);
+  await cambiaPassword(c, u.id, b.password, u.token);
+  return c.json({ ok: true });
+});
+app.get('/dispositivi', async (c) => {
+  const { id, token } = c.get('utente');
+  const { results } = await c.env.DB.prepare('SELECT substr(token,1,16) id, dispositivo, creata, usata, token=?1 attuale FROM sessioni WHERE utente_id=?2 AND scade>?3 ORDER BY attuale DESC, usata DESC').bind(token, id, Date.now()).all();
+  return c.json(results);
+});
+// senza id: esce da tutti gli altri
+app.post('/dispositivi/esci', async (c) => {
+  const b = await c.req.json().catch(() => ({}));
+  const { id, token } = c.get('utente');
+  await c.env.DB.prepare("DELETE FROM sessioni WHERE utente_id=?1 AND token<>?2 AND (?3='' OR substr(token,1,16)=?3)").bind(id, token, testo(b.id, 16)).run();
+  return c.json({ ok: true });
+});
+
+async function creaLink(c, email) {
+  const u = await c.env.DB.prepare('SELECT id FROM utenti WHERE email=?').bind(email).first();
+  if (!u) return c.json({ error: 'Questa persona non ha ancora un account' }, 409);
+  const token = rnd(24), db = c.env.DB;
+  await db.batch([
+    db.prepare('DELETE FROM reimposta WHERE utente_id=? OR scade<?').bind(u.id, Date.now()),
+    db.prepare('INSERT INTO reimposta VALUES (?,?,?)').bind(await sha(token), u.id, Date.now() + 864e5),
+  ]);
+  return c.json({ token });
+}
+
 app.use('/inviti/*', async (c, next) => {
   if (!capo(c)) return c.json({ error: 'Non autorizzato' }, 403);
   await next();
@@ -288,6 +360,11 @@ app.post('/inviti/azzera-codice', async (c) => {
   if (!(await c.env.DB.prepare(`SELECT 1 x FROM inviti WHERE ${NON_CAPI}`).bind(email, az(c)).first())) return c.json({ error: 'Persona non trovata' }, 404);
   await azzeraCodice(c, email);
   return c.json({ ok: true });
+});
+app.post('/inviti/reimposta', async (c) => {
+  const email = testo((await c.req.json().catch(() => ({}))).email).toLowerCase();
+  if (amministratore(c, email) || !(await c.env.DB.prepare(`SELECT 1 x FROM inviti WHERE ${NON_CAPI}`).bind(email, az(c)).first())) return c.json({ error: 'Persona non trovata' }, 404);
+  return creaLink(c, email);
 });
 app.post('/inviti/elimina', async (c) => {
   const email = testo((await c.req.json().catch(() => ({}))).email).toLowerCase();
@@ -350,6 +427,11 @@ app.post('/aziende/:id/responsabile/azzera-codice', async (c) => {
   if (!a || !(await c.env.DB.prepare("SELECT 1 x FROM inviti WHERE email=? AND azienda_id=? AND ruolo='responsabile'").bind(email, a.id).first())) return c.json({ error: 'Persona non trovata' }, 404);
   await azzeraCodice(c, email);
   return c.json({ ok: true });
+});
+app.post('/aziende/:id/responsabile/reimposta', async (c) => {
+  const a = await altraAzienda(c), email = testo((await c.req.json().catch(() => ({}))).email).toLowerCase();
+  if (!a || !(await c.env.DB.prepare("SELECT 1 x FROM inviti WHERE email=? AND azienda_id=? AND ruolo='responsabile'").bind(email, a.id).first())) return c.json({ error: 'Persona non trovata' }, 404);
+  return creaLink(c, email);
 });
 // eliminazione definitiva: solo da sospesa e riscrivendone il nome
 app.post('/aziende/:id/elimina', async (c) => {

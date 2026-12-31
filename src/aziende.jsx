@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useAggiorna } from './aggiorna.js';
 import { Pannello, Colonne } from './ui.jsx';
 import { conferma } from './conferma.js';
+import { LinkPassword } from './sicurezza.jsx';
 
 const spazio = (b) => `${(b / 1048576).toLocaleString('it-IT', { maximumFractionDigits: 1 })} MB su 1.024`;
 
@@ -47,6 +48,7 @@ export default function Aziende({ api, Form, LinkInvito }) {
                       <button className="pericolo" onClick={() => azione(`/aziende/${a.id}/responsabile/togli`, { email: r.email }, `Togliere ${r.email}? Non potrà più entrare.`, 'Togli')}>Togli</button>
                     </div>
                     {!r.iscritto && r.codice && a.attiva ? <LinkInvito email={r.email} codice={r.codice} /> : null}
+                    {r.iscritto && a.attiva ? <LinkPassword api={api} path={`/aziende/${a.id}/responsabile/reimposta`} email={r.email} /> : null}
                     {r.dueFattori ? <button className="azione" onClick={() => azione(`/aziende/${a.id}/responsabile/azzera-codice`, { email: r.email }, `Azzerare codice e Face ID di ${r.email}? Fallo solo se ha perso il telefono.`, 'Azzera')}>Azzera accessi (telefono perso)</button> : null}
                   </div>
                 ))}
