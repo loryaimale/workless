@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { bodyLimit } from 'hono/body-limit';
 import { backup, statoBackup } from './backup.js';
+import { opzioniNuova, registra, opzioniAccesso, riconosci } from './passkey.js';
 import { configurato, nuovoSegreto, verifica, nuoviCodici, pulito } from './codice.js';
 import { UNITA_PREV, ALIQUOTE, leggiNumero, totali } from '../src/calcolo.js';
 
@@ -39,11 +40,11 @@ app.use('*', async (c, next) => {
 
 // EMAIL_AMMESSE: email dell'amministratore, impostata come Secret su Cloudflare
 const amministratore = (c, email) => (c.env.EMAIL_AMMESSE || '').toLowerCase().split(',').map((x) => x.trim()).filter(Boolean).includes(email);
-async function limita(c, chiave) {
+async function limita(c, chiave, massimo = 10) {
   const da = Date.now() - 15 * 60 * 1000;
   await c.env.DB.prepare('DELETE FROM tentativi WHERE quando<=?').bind(da).run();
   // conteggio e inserimento in un'unica istruzione: richieste simultanee non superano il limite
-  const r = await c.env.DB.prepare('INSERT INTO tentativi SELECT ?1, ?2 WHERE (SELECT COUNT(*) FROM tentativi WHERE chiave=?1 AND quando>?3) < 10').bind(chiave, Date.now(), da).run();
+  const r = await c.env.DB.prepare('INSERT INTO tentativi SELECT ?1, ?2 WHERE (SELECT COUNT(*) FROM tentativi WHERE chiave=?1 AND quando>?3) < ?4').bind(chiave, Date.now(), da, massimo).run();
   return !r.meta.changes;
 }
 // EMAIL_AMMESSE è l'Host: gestisce le aziende e lavora nella propria ('prima')
@@ -89,7 +90,7 @@ async function salvaCodici(c, id) {
 // per chi ha perso il telefono: si toglie il codice e la persona esce ovunque
 async function azzeraCodice(c, email) {
   const db = c.env.DB, chi = '(SELECT id FROM utenti WHERE email=?)';
-  await db.batch(['due_fattori', 'codici_emergenza', 'sessioni'].map((t) => db.prepare(`DELETE FROM ${t} WHERE utente_id IN ${chi}`).bind(email)));
+  await db.batch(['due_fattori', 'codici_emergenza', 'passkey', 'sessioni'].map((t) => db.prepare(`DELETE FROM ${t} WHERE utente_id IN ${chi}`).bind(email)));
 }
 
 app.post('/registrati', async (c) => {
@@ -120,6 +121,21 @@ app.post('/accedi', async (c) => {
     if (await limita(c, 'cod:' + u.id)) return c.json({ error: 'Troppi tentativi, riprova tra 15 minuti' }, 429);
     if (!(await codiceGiusto(c, f, b.codice))) return c.json({ error: 'Codice non valido' }, 401);
   }
+  await apriSessione(c, u.id);
+  return c.json({ nome: u.nome });
+});
+
+// Face ID / impronta: vale da sola, perché unisce il dispositivo e il riconoscimento della persona
+app.post('/passkey/accesso/inizia', async (c) => {
+  // più largo del limite delle password: un ufficio intero esce dallo stesso indirizzo
+  if (await limita(c, 'pk:' + (c.req.header('CF-Connecting-IP') || 'locale'), 40)) return c.json({ error: 'Troppi tentativi, riprova tra 15 minuti' }, 429);
+  return c.json(await opzioniAccesso(c));
+});
+app.post('/passkey/accesso', async (c) => {
+  const b = await c.req.json().catch(() => ({}));
+  const u = await riconosci(c, b.risposta);
+  if (!u) return c.json({ error: 'Accesso non riconosciuto. Entra con email e password' }, 401);
+  if (!(await accessoDi(c, u.email))) return c.json({ error: 'Il tuo accesso è stato disattivato' }, 403);
   await apriSessione(c, u.id);
   return c.json({ nome: u.nome });
 });
@@ -213,12 +229,38 @@ app.post('/indirizzo', async (c) => {
   return c.json({ error: 'Indirizzo non trovato' }, 502);
 });
 
+app.post('/passkey/inizia', async (c) => {
+  const b = await c.req.json().catch(() => ({}));
+  const u = c.get('utente');
+  if (await limita(c, '2fa:' + u.id)) return c.json({ error: 'Troppi tentativi, riprova tra 15 minuti' }, 429);
+  // serve la password: chi trovasse il telefono aperto non può aggiungere il proprio dito
+  if (!(await passwordGiusta(c, b.password))) return c.json({ error: 'Password errata' }, 403);
+  return c.json(await opzioniNuova(c, u));
+});
+app.post('/passkey/registra', async (c) => {
+  const b = await c.req.json().catch(() => ({}));
+  if (!(await registra(c, c.get('utente'), b.risposta, testo(b.nome, 40) || 'Dispositivo'))) return c.json({ error: 'Attivazione non riuscita, riprova' }, 400);
+  return c.json({ ok: true });
+});
+app.get('/passkey/lista', async (c) => {
+  const { results } = await c.env.DB.prepare('SELECT id, nome, creata, usata FROM passkey WHERE utente_id=? ORDER BY creata').bind(c.get('utente').id).all();
+  return c.json(results);
+});
+app.post('/passkey/elimina', async (c) => {
+  const b = await c.req.json().catch(() => ({}));
+  const { id } = c.get('utente');
+  const r = await c.env.DB.prepare('DELETE FROM passkey WHERE id=? AND utente_id=?').bind(testo(b.id, 1500), id).run();
+  // togliendo un dispositivo si esce da tutti gli altri
+  if (r.meta.changes) await c.env.DB.prepare('DELETE FROM sessioni WHERE utente_id=? AND token<>?').bind(id, await sha(getCookie(c, 'sessione'))).run();
+  return c.json({ ok: true });
+});
+
 app.use('/inviti/*', async (c, next) => {
   if (!capo(c)) return c.json({ error: 'Non autorizzato' }, 403);
   await next();
 });
 app.get('/inviti/lista', async (c) => {
-  const { results } = await c.env.DB.prepare('SELECT i.email, i.codice, i.ruolo, u.id IS NOT NULL iscritto, EXISTS (SELECT 1 FROM due_fattori d WHERE d.utente_id=u.id AND d.attivo=1) dueFattori FROM inviti i LEFT JOIN utenti u ON u.email=i.email WHERE i.azienda_id=? ORDER BY i.email').bind(az(c)).all();
+  const { results } = await c.env.DB.prepare('SELECT i.email, i.codice, i.ruolo, u.id IS NOT NULL iscritto, (EXISTS (SELECT 1 FROM due_fattori d WHERE d.utente_id=u.id AND d.attivo=1) OR EXISTS (SELECT 1 FROM passkey k WHERE k.utente_id=u.id)) dueFattori FROM inviti i LEFT JOIN utenti u ON u.email=i.email WHERE i.azienda_id=? ORDER BY i.email').bind(az(c)).all();
   return c.json(results.filter((i) => !amministratore(c, i.email)));
 });
 // i responsabili li gestisce solo l'Host, dalla pagina Aziende
@@ -273,7 +315,7 @@ app.use('/aziende/*', async (c, next) => {
 app.get('/aziende/lista', async (c) => {
   const [a, i] = await c.env.DB.batch([
     c.env.DB.prepare(`SELECT a.id, a.nome, a.attiva, (SELECT COUNT(*) FROM inviti i WHERE i.azienda_id=a.id) utenti, ${SPAZIO('a.id')} spazio FROM aziende a WHERE a.id<>'prima' ORDER BY a.nome COLLATE NOCASE`),
-    c.env.DB.prepare("SELECT i.azienda_id, i.email, i.codice, u.id IS NOT NULL iscritto, EXISTS (SELECT 1 FROM due_fattori d WHERE d.utente_id=u.id AND d.attivo=1) dueFattori FROM inviti i LEFT JOIN utenti u ON u.email=i.email WHERE i.ruolo='responsabile' AND i.azienda_id<>'prima' ORDER BY i.email"),
+    c.env.DB.prepare("SELECT i.azienda_id, i.email, i.codice, u.id IS NOT NULL iscritto, (EXISTS (SELECT 1 FROM due_fattori d WHERE d.utente_id=u.id AND d.attivo=1) OR EXISTS (SELECT 1 FROM passkey k WHERE k.utente_id=u.id)) dueFattori FROM inviti i LEFT JOIN utenti u ON u.email=i.email WHERE i.ruolo='responsabile' AND i.azienda_id<>'prima' ORDER BY i.email"),
   ]);
   return c.json(a.results.map((x) => ({ ...x, responsabili: i.results.filter((r) => r.azienda_id === x.id) })));
 });

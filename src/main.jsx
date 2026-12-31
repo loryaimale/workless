@@ -11,7 +11,7 @@ import Preventivi from './preventivi.jsx';
 import Aziende from './aziende.jsx';
 import { Icona, Pannello, Colonne } from './ui.jsx';
 import { conferma } from './conferma.js';
-import { Attiva, Sicurezza, CampoCodice } from './sicurezza.jsx';
+import { Attiva, Sicurezza, CampoCodice, Impronta, EntraConImpronta } from './sicurezza.jsx';
 
 const RUOLI = { operaio: 'Operaio', ufficio: 'Ufficio', amministrazione: 'Amministrazione', responsabile: 'Responsabile', admin: 'Host' };
 const SceltaRuolo = (props) => <select name="ruolo" aria-label="Ruolo" {...props}>{['operaio', 'ufficio', 'amministrazione'].map((r) => <option key={r} value={r}>{RUOLI[r]}</option>)}</select>;
@@ -84,6 +84,7 @@ function Accesso({ onOk }) {
           <input name="email" type="email" placeholder="Email" autoComplete="email" defaultValue={invito.get('email') || ''} required />
           <input name="password" type="password" placeholder={nuovo ? 'Password (almeno 10 caratteri)' : 'Password'} autoComplete={nuovo ? 'new-password' : 'current-password'} required />
         </Form>
+        {!nuovo && <EntraConImpronta api={api} onOk={onOk} />}
         <button className="w-full text-sm text-orange-700 cursor-pointer" onClick={() => setNuovo(!nuovo)}>{nuovo ? 'Ho già un account' : 'Crea un nuovo account'}</button>
       </div>
     </main>
@@ -412,7 +413,7 @@ function Inviti() {
                 </div>
                 {i.ruolo !== 'responsabile' && <label className="flex items-center gap-3 text-sm">Ruolo<SceltaRuolo value={i.ruolo} onChange={async (e) => { try { await api('/inviti/ruolo', { email: i.email, ruolo: e.target.value }); setErrore(''); } catch (x) { setErrore(x.message); } carica(); }} /></label>}
                 {!i.iscritto && i.codice && <LinkInvito email={i.email} codice={i.codice} />}
-                {!!i.dueFattori && i.ruolo !== 'responsabile' && <button className="azione" onClick={async () => { if (!(await conferma(`Azzerare il codice a 6 cifre di ${i.email}? Fallo solo se ha perso il telefono.`, 'Azzera'))) return; try { await api('/inviti/azzera-codice', { email: i.email }); setErrore(''); } catch (x) { setErrore(x.message); } carica(); }}>Azzera codice a 6 cifre</button>}
+                {!!i.dueFattori && i.ruolo !== 'responsabile' && <button className="azione" onClick={async () => { if (!(await conferma(`Azzerare codice e Face ID di ${i.email}? Fallo solo se ha perso il telefono.`, 'Azzera'))) return; try { await api('/inviti/azzera-codice', { email: i.email }); setErrore(''); } catch (x) { setErrore(x.message); } carica(); }}>Azzera accessi (telefono perso)</button>}
               </li>
             ))}
           </ul>
@@ -617,6 +618,7 @@ function Cantieri({ nome, admin, host, azienda, ruolo, onExit, email, codice, on
           <div className="max-w-md space-y-4">
             <h2 className="text-2xl font-bold">Profilo</h2>
             <div className="card space-y-4"><p>Ciao <span className="font-semibold">{nome}</span><span className="block text-sm text-stone-500">Ruolo: {RUOLI[ruolo]}</span>{azienda && <span className="block text-sm text-stone-500">Azienda: {azienda}</span>}</p><button onClick={onExit} className="btn2 w-full !py-3">Esci dall’account</button></div>
+            <Impronta api={api} Form={Form} />
             <Sicurezza api={api} Form={Form} email={email} codice={codice} onCambiato={onCambiato} />
             {host && <Backup />}
           </div>

@@ -1,4 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { startRegistration, startAuthentication, browserSupportsWebAuthn } from '@simplewebauthn/browser';
+import { conferma } from './conferma.js';
 import qrcode from 'qrcode-generator';
 
 const immagine = (testo) => { const q = qrcode(0, 'M'); q.addData(testo); q.make(); return q.createDataURL(4, 8); };
@@ -76,6 +78,82 @@ export function Sicurezza({ api, Form, email, codice, onCambiato }) {
           </>
         )}
       {aperto && !codici && <button className="azione" onClick={() => setAperto('')}>Annulla</button>}
+    </div>
+  );
+}
+
+export const haPasskey = browserSupportsWebAuthn();
+const annullato = (x) => x.name === 'NotAllowedError' || x.name === 'AbortError';
+const dispositivo = () => ['iPhone', 'iPad', 'Android', 'Mac', 'Windows'].find((n) => navigator.userAgent.includes(n)) || 'Dispositivo';
+const giorno = (t) => new Date(t).toLocaleDateString('it-IT');
+
+// pulsante nella schermata di accesso
+export function EntraConImpronta({ api, onOk }) {
+  const [errore, setErrore] = useState('');
+  const entra = async () => {
+    setErrore('');
+    try {
+      const risposta = await startAuthentication({ optionsJSON: await api('/passkey/accesso/inizia', {}) });
+      onOk(await api('/passkey/accesso', { risposta }));
+    } catch (x) { if (!annullato(x)) setErrore(x.message); }
+  };
+  if (!haPasskey) return null;
+  return (
+    <div className="space-y-2">
+      <button type="button" className="btn2 w-full !py-3 !text-base" onClick={entra}>Entra con Face ID o impronta</button>
+      {errore && <p role="alert" className="text-sm text-red-700">{errore}</p>}
+    </div>
+  );
+}
+
+// riquadro nel Profilo
+export function Impronta({ api, Form }) {
+  const [lista, setLista] = useState([]);
+  const [aperto, setAperto] = useState(false);
+  const [errore, setErrore] = useState('');
+  const carica = () => api('/passkey/lista').then(setLista).catch((x) => setErrore(x.message));
+  useEffect(() => { carica(); }, []);
+  const attiva = async (d) => {
+    try {
+      const risposta = await startRegistration({ optionsJSON: await api('/passkey/inizia', d) });
+      await api('/passkey/registra', { risposta, nome: dispositivo() });
+    } catch (x) {
+      if (annullato(x)) throw new Error('Operazione annullata');
+      if (x.name === 'InvalidStateError') throw new Error('Questo dispositivo è già attivo (iPhone e Mac possono condividere la chiave tramite iCloud)');
+      throw x;
+    }
+    setAperto(false); await carica();
+  };
+  const togli = async (p) => {
+    if (!(await conferma(`Rimuovere «${p.nome}»? Uscirai anche da tutti gli altri dispositivi.`, 'Rimuovi'))) return;
+    try { await api('/passkey/elimina', { id: p.id }); setErrore(''); } catch (x) { setErrore(x.message); }
+    carica();
+  };
+  return (
+    <div className="card space-y-3">
+      <h3 className="font-semibold">Face ID o impronta</h3>
+      {errore && <p role="alert" className="text-sm text-red-700">{errore}</p>}
+      {!!lista.length && (
+        <ul className="divide-y divide-stone-100">
+          {lista.map((p) => (
+            <li key={p.id} className="flex items-center justify-between gap-3 py-2">
+              <div><p className="font-medium">{p.nome}</p><p className="text-sm text-stone-500">Attivato il {giorno(p.creata)}{p.usata ? ` · usato il ${giorno(p.usata)}` : ''}</p></div>
+              <button className="pericolo" onClick={() => togli(p)}>Rimuovi</button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {!haPasskey ? <p className="text-sm text-stone-600">Questo dispositivo non lo permette.</p>
+        : aperto ? (
+          <>
+            <Form button="Attiva" onSend={attiva}>
+              <p className="text-sm text-stone-600">Riscrivi la password, poi conferma con il volto o il dito.</p>
+              <input name="password" type="password" placeholder="Password" aria-label="Password" autoComplete="current-password" required />
+            </Form>
+            <button className="azione" onClick={() => setAperto(false)}>Annulla</button>
+          </>
+        ) : <button className="btn w-full" onClick={() => setAperto(true)}>Attiva su questo dispositivo</button>}
+      <p className="text-xs text-stone-500">Il volto e l’impronta restano sul tuo dispositivo: WorkLess non li riceve.</p>
     </div>
   );
 }

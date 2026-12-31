@@ -47,7 +47,7 @@ export default function Aziende({ api, Form, LinkInvito }) {
                       <button className="pericolo" onClick={() => azione(`/aziende/${a.id}/responsabile/togli`, { email: r.email }, `Togliere ${r.email}? Non potrà più entrare.`, 'Togli')}>Togli</button>
                     </div>
                     {!r.iscritto && r.codice && a.attiva ? <LinkInvito email={r.email} codice={r.codice} /> : null}
-                    {r.dueFattori ? <button className="azione" onClick={() => azione(`/aziende/${a.id}/responsabile/azzera-codice`, { email: r.email }, `Azzerare il codice a 6 cifre di ${r.email}? Fallo solo se ha perso il telefono.`, 'Azzera')}>Azzera codice a 6 cifre</button> : null}
+                    {r.dueFattori ? <button className="azione" onClick={() => azione(`/aziende/${a.id}/responsabile/azzera-codice`, { email: r.email }, `Azzerare codice e Face ID di ${r.email}? Fallo solo se ha perso il telefono.`, 'Azzera')}>Azzera accessi (telefono perso)</button> : null}
                   </div>
                 ))}
                 {aggiungi === a.id ? (
