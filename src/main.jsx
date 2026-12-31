@@ -11,6 +11,7 @@ import Preventivi from './preventivi.jsx';
 import Aziende from './aziende.jsx';
 import { Icona, Pannello, Colonne } from './ui.jsx';
 import { conferma } from './conferma.js';
+import { Attiva, Sicurezza, CampoCodice } from './sicurezza.jsx';
 
 const RUOLI = { operaio: 'Operaio', ufficio: 'Ufficio', amministrazione: 'Amministrazione', responsabile: 'Responsabile', admin: 'Host' };
 const SceltaRuolo = (props) => <select name="ruolo" aria-label="Ruolo" {...props}>{['operaio', 'ufficio', 'amministrazione'].map((r) => <option key={r} value={r}>{RUOLI[r]}</option>)}</select>;
@@ -58,12 +59,27 @@ function Accesso({ onOk }) {
   const [invito] = useState(() => new URLSearchParams(window.location.hash.slice(1)));
   const codice = invito.get('invito');
   const [nuovo, setNuovo] = useState(!!codice);
+  const [primo, setPrimo] = useState(null); // email e password già scritte, in attesa del codice
+  const [emergenza, setEmergenza] = useState(false);
+  if (primo) return (
+    <main className="mx-auto max-w-sm px-4 py-16 space-y-5">
+      <h1 className="text-center text-4xl font-bold text-amber-500">WorkLess</h1>
+      <div className="card space-y-4" data-occupato>
+        <p className="text-center text-sm text-stone-600">{emergenza ? 'Scrivi uno dei tuoi codici di emergenza.' : 'Scrivi il codice che vedi nella tua app dei codici.'}</p>
+        <Form key={emergenza ? 'e' : 'c'} button="Entra" onSend={async (d) => { const r = await api('/accedi', { ...primo, ...d }); window.history.replaceState(null, '', window.location.pathname); onOk(r); }}>
+          {emergenza ? <input name="codice" placeholder="Codice di emergenza" aria-label="Codice di emergenza" autoComplete="off" autoCapitalize="characters" required autoFocus /> : <CampoCodice />}
+        </Form>
+        <button className="w-full text-sm text-orange-700 cursor-pointer" onClick={() => setEmergenza(!emergenza)}>{emergenza ? 'Uso il codice dell’app' : 'Ho perso il telefono'}</button>
+        <button className="azione" onClick={() => setPrimo(null)}>Indietro</button>
+      </div>
+    </main>
+  );
   return (
     <main className="mx-auto max-w-sm px-4 py-16 space-y-5">
       <h1 className="text-center text-4xl font-bold text-amber-500">WorkLess</h1>
       <div className="card space-y-4">
         {nuovo && codice && <p className="text-center text-sm text-stone-600">Sei stato invitato: scegli il tuo nome e una password.</p>}
-        <Form button={nuovo ? 'Crea account' : 'Accedi'} onSend={async (d) => { const r = await api(nuovo ? '/registrati' : '/accedi', nuovo ? { ...d, codice } : d); window.history.replaceState(null, '', window.location.pathname); onOk(r); }}>
+        <Form button={nuovo ? 'Crea account' : 'Accedi'} onSend={async (d) => { const r = await api(nuovo ? '/registrati' : '/accedi', nuovo ? { ...d, codice } : d); if (r.serveCodice) { setPrimo(d); return; } window.history.replaceState(null, '', window.location.pathname); onOk(r); }}>
           {nuovo && <input name="nome" placeholder="Nome" autoComplete="name" required />}
           <input name="email" type="email" placeholder="Email" autoComplete="email" defaultValue={invito.get('email') || ''} required />
           <input name="password" type="password" placeholder={nuovo ? 'Password (almeno 10 caratteri)' : 'Password'} autoComplete={nuovo ? 'new-password' : 'current-password'} required />
@@ -396,6 +412,7 @@ function Inviti() {
                 </div>
                 {i.ruolo !== 'responsabile' && <label className="flex items-center gap-3 text-sm">Ruolo<SceltaRuolo value={i.ruolo} onChange={async (e) => { try { await api('/inviti/ruolo', { email: i.email, ruolo: e.target.value }); setErrore(''); } catch (x) { setErrore(x.message); } carica(); }} /></label>}
                 {!i.iscritto && i.codice && <LinkInvito email={i.email} codice={i.codice} />}
+                {!!i.dueFattori && i.ruolo !== 'responsabile' && <button className="azione" onClick={async () => { if (!(await conferma(`Azzerare il codice a 6 cifre di ${i.email}? Fallo solo se ha perso il telefono.`, 'Azzera'))) return; try { await api('/inviti/azzera-codice', { email: i.email }); setErrore(''); } catch (x) { setErrore(x.message); } carica(); }}>Azzera codice a 6 cifre</button>}
               </li>
             ))}
           </ul>
@@ -534,7 +551,7 @@ function Backup() {
   );
 }
 
-function Cantieri({ nome, admin, host, azienda, ruolo, onExit }) {
+function Cantieri({ nome, admin, host, azienda, ruolo, onExit, email, codice, onCambiato }) {
   const [pagina, setPagina] = useState(() => ricordato('pagina', 'cantieri'));
   const [lista, setLista] = useState(null);
   const [id, setId] = useState(() => ricordato('cantiere', null));
@@ -600,6 +617,7 @@ function Cantieri({ nome, admin, host, azienda, ruolo, onExit }) {
           <div className="max-w-md space-y-4">
             <h2 className="text-2xl font-bold">Profilo</h2>
             <div className="card space-y-4"><p>Ciao <span className="font-semibold">{nome}</span><span className="block text-sm text-stone-500">Ruolo: {RUOLI[ruolo]}</span>{azienda && <span className="block text-sm text-stone-500">Azienda: {azienda}</span>}</p><button onClick={onExit} className="btn2 w-full !py-3">Esci dall’account</button></div>
+            <Sicurezza api={api} Form={Form} email={email} codice={codice} onCambiato={onCambiato} />
             {host && <Backup />}
           </div>
         )}
@@ -653,7 +671,25 @@ function App() {
   }, []);
   // il ruolo può cambiare mentre l'app è aperta
   useAggiorna(() => { api('/io').then(setIo).catch(() => {}); });
+  // una volta aperta, l'attivazione obbligatoria resta finché i codici di emergenza non sono salvati
+  const [obbligo, setObbligo] = useState(false);
+  if (io?.codice.obbligatorio && !io.codice.attivo && !obbligo) setObbligo(true);
+  if (!io && obbligo) setObbligo(false);
   if (io === undefined) return null;
-  return io ? <Cantieri nome={io.nome} admin={io.admin} host={io.host} azienda={io.azienda} ruolo={io.ruolo} onExit={async () => { try { await api('/esci', {}); sessionStorage.clear(); setIo(null); } catch (x) { window.alert(x.message); } }} /> : <Accesso onOk={() => api('/io').then(setIo)} />;
+  const ricarica = () => api('/io').then(setIo).catch(() => {});
+  const esci = async () => { try { await api('/esci', {}); sessionStorage.clear(); setIo(null); } catch (x) { window.alert(x.message); } };
+  if (!io) return <Accesso onOk={() => api('/io').then(setIo)} />;
+  if (obbligo) return (
+    <main className="mx-auto max-w-sm px-4 py-10 space-y-5">
+      <h1 className="text-center text-4xl font-bold text-amber-500">WorkLess</h1>
+      <div className="card space-y-4">
+        <h2 className="text-xl font-bold">Proteggi il tuo account</h2>
+        <p className="text-sm text-stone-600">Per il tuo ruolo serve anche un codice a 6 cifre, oltre alla password. Si imposta una volta sola.</p>
+        <Attiva api={api} Form={Form} email={io.email} onFine={async () => { await ricarica(); setObbligo(false); }} />
+      </div>
+      <button className="azione" onClick={esci}>Esci</button>
+    </main>
+  );
+  return <Cantieri nome={io.nome} email={io.email} codice={io.codice} onCambiato={ricarica} admin={io.admin} host={io.host} azienda={io.azienda} ruolo={io.ruolo} onExit={esci} />;
 }
 createRoot(document.getElementById('root')).render(<App />);

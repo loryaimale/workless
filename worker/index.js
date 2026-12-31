@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { bodyLimit } from 'hono/body-limit';
 import { backup, statoBackup } from './backup.js';
+import { configurato, nuovoSegreto, verifica, nuoviCodici, pulito } from './codice.js';
 import { UNITA_PREV, ALIQUOTE, leggiNumero, totali } from '../src/calcolo.js';
 
 const app = new Hono().basePath('/api');
@@ -68,6 +69,29 @@ async function apriSessione(c, utenteId) {
   setCookie(c, 'sessione', token, { httpOnly: true, secure: true, sameSite: 'Strict', path: '/', maxAge: 30 * 86400 });
 }
 
+// ---- codice a 6 cifre ----
+const fattore = (c, id) => c.env.DB.prepare('SELECT * FROM due_fattori WHERE utente_id=?').bind(id).first();
+// accetta il codice dell'app (mai due volte lo stesso) oppure un codice di emergenza (usa e getta)
+async function codiceGiusto(c, f, codice) {
+  const v = pulito(codice);
+  if (/^\d{6}$/.test(v)) {
+    const passo = await verifica(c.env, f.segreto, v);
+    return !!passo && !!(await c.env.DB.prepare('UPDATE due_fattori SET ultimo=?1 WHERE utente_id=?2 AND ultimo<?1').bind(passo, f.utente_id).run()).meta.changes;
+  }
+  return !!(await c.env.DB.prepare('DELETE FROM codici_emergenza WHERE utente_id=? AND hash=?').bind(f.utente_id, await sha(v)).run()).meta.changes;
+}
+async function salvaCodici(c, id) {
+  const codici = nuoviCodici(), db = c.env.DB;
+  const hash = await Promise.all(codici.map((x) => sha(pulito(x))));
+  await db.batch([db.prepare('DELETE FROM codici_emergenza WHERE utente_id=?').bind(id), ...hash.map((h) => db.prepare('INSERT INTO codici_emergenza VALUES (?,?)').bind(id, h))]);
+  return codici;
+}
+// per chi ha perso il telefono: si toglie il codice e la persona esce ovunque
+async function azzeraCodice(c, email) {
+  const db = c.env.DB, chi = '(SELECT id FROM utenti WHERE email=?)';
+  await db.batch(['due_fattori', 'codici_emergenza', 'sessioni'].map((t) => db.prepare(`DELETE FROM ${t} WHERE utente_id IN ${chi}`).bind(email)));
+}
+
 app.post('/registrati', async (c) => {
   const b = await c.req.json().catch(() => ({}));
   const nome = testo(b.nome, 60), email = testo(b.email).toLowerCase(), password = typeof b.password === 'string' ? b.password : '';
@@ -90,6 +114,12 @@ app.post('/accedi', async (c) => {
   const h = await hashPassword(String(b.password || '').slice(0, 128), u?.sale || 'nessuno');
   if (!u || h !== u.hash) return c.json({ error: 'Email o password errate' }, 401);
   if (!(await accessoDi(c, u.email))) return c.json({ error: 'Il tuo accesso è stato disattivato' }, 403);
+  const f = await fattore(c, u.id);
+  if (f?.attivo) {
+    if (!b.codice) return c.json({ serveCodice: true });
+    if (await limita(c, 'cod:' + u.id)) return c.json({ error: 'Troppi tentativi, riprova tra 15 minuti' }, 429);
+    if (!(await codiceGiusto(c, f, b.codice))) return c.json({ error: 'Codice non valido' }, 401);
+  }
   await apriSessione(c, u.id);
   return c.json({ nome: u.nome });
 });
@@ -102,6 +132,8 @@ app.use('*', async (c, next) => {
   c.set('utente', u);
   c.set('ruolo', a.ruolo);
   c.set('azienda', a.azienda);
+  // Host e responsabili devono avere il codice: finché non lo attivano non vedono altro
+  if ((a.ruolo === 'admin' || a.ruolo === 'responsabile') && configurato(c.env) && !/^\/api\/(io|esci|2fa\/(inizia|conferma))$/.test(c.req.path) && !(await fattore(c, u.id))?.attivo) return c.json({ error: 'Attiva prima il codice a 6 cifre' }, 403);
   await next();
 });
 // capo: comanda nella propria azienda (l'Host nella sua, il responsabile nelle altre)
@@ -110,7 +142,57 @@ const capo = (c) => host(c) || c.get('ruolo') === 'responsabile';
 const az = (c) => c.get('azienda');
 app.get('/io', async (c) => {
   const a = await c.env.DB.prepare('SELECT nome FROM aziende WHERE id=?').bind(az(c)).first();
-  return c.json({ nome: c.get('utente').nome, admin: capo(c), host: host(c), ruolo: c.get('ruolo'), azienda: a?.nome || '' });
+  const { id, nome, email } = c.get('utente');
+  const f = await fattore(c, id);
+  const rimasti = await c.env.DB.prepare('SELECT COUNT(*) n FROM codici_emergenza WHERE utente_id=?').bind(id).first();
+  const codice = { disponibile: configurato(c.env), attivo: !!f?.attivo, obbligatorio: capo(c) && configurato(c.env), emergenza: rimasti.n };
+  return c.json({ nome, email, admin: capo(c), host: host(c), ruolo: c.get('ruolo'), azienda: a?.nome || '', codice });
+});
+
+// password di chi è già dentro, richiesta prima delle operazioni delicate
+async function passwordGiusta(c, password) {
+  const u = await c.env.DB.prepare('SELECT hash, sale FROM utenti WHERE id=?').bind(c.get('utente').id).first();
+  return (await hashPassword(String(password || '').slice(0, 128), u.sale)) === u.hash;
+}
+app.use('/2fa/*', async (c, next) => {
+  if (await limita(c, '2fa:' + c.get('utente').id)) return c.json({ error: 'Troppi tentativi, riprova tra 15 minuti' }, 429);
+  await next();
+});
+app.post('/2fa/inizia', async (c) => {
+  const b = await c.req.json().catch(() => ({}));
+  const { id, email } = c.get('utente');
+  if (!configurato(c.env)) return c.json({ error: 'Funzione non ancora configurata' }, 503);
+  if (!(await passwordGiusta(c, b.password))) return c.json({ error: 'Password errata' }, 403);
+  if ((await fattore(c, id))?.attivo) return c.json({ error: 'Il codice è già attivo' }, 409);
+  const { segreto, salvato } = await nuovoSegreto(c.env);
+  await c.env.DB.prepare('INSERT INTO due_fattori (utente_id,segreto) VALUES (?1,?2) ON CONFLICT(utente_id) DO UPDATE SET segreto=?2, ultimo=0').bind(id, salvato).run();
+  return c.json({ segreto, url: `otpauth://totp/WorkLess:${encodeURIComponent(email)}?secret=${segreto}&issuer=WorkLess` });
+});
+app.post('/2fa/conferma', async (c) => {
+  const b = await c.req.json().catch(() => ({}));
+  const { id } = c.get('utente');
+  const f = await fattore(c, id);
+  if (!f || f.attivo) return c.json({ error: 'Ricomincia l’attivazione' }, 409);
+  if (!/^\d{6}$/.test(pulito(b.codice)) || !(await codiceGiusto(c, f, b.codice))) return c.json({ error: 'Codice non valido: controlla che sia quello di adesso' }, 400);
+  await c.env.DB.prepare('UPDATE due_fattori SET attivo=1 WHERE utente_id=?').bind(id).run();
+  // gli altri dispositivi erano entrati senza codice: escono
+  await c.env.DB.prepare('DELETE FROM sessioni WHERE utente_id=? AND token<>?').bind(id, await sha(getCookie(c, 'sessione'))).run();
+  return c.json({ codici: await salvaCodici(c, id) });
+});
+app.post('/2fa/nuovi-codici', async (c) => {
+  const b = await c.req.json().catch(() => ({}));
+  const f = await fattore(c, c.get('utente').id);
+  if (!f?.attivo || !(await codiceGiusto(c, f, b.codice))) return c.json({ error: 'Codice non valido' }, 400);
+  return c.json({ codici: await salvaCodici(c, f.utente_id) });
+});
+app.post('/2fa/disattiva', async (c) => {
+  const b = await c.req.json().catch(() => ({}));
+  if (capo(c)) return c.json({ error: 'Per il tuo ruolo il codice è obbligatorio' }, 403);
+  if (!(await passwordGiusta(c, b.password))) return c.json({ error: 'Password errata' }, 403);
+  const f = await fattore(c, c.get('utente').id);
+  if (!f?.attivo || !(await codiceGiusto(c, f, b.codice))) return c.json({ error: 'Codice non valido' }, 400);
+  await c.env.DB.batch(['due_fattori', 'codici_emergenza'].map((t) => c.env.DB.prepare(`DELETE FROM ${t} WHERE utente_id=?`).bind(f.utente_id)));
+  return c.json({ ok: true });
 });
 
 // dalle coordinate alla via, tramite OpenStreetMap (Nominatim)
@@ -136,7 +218,7 @@ app.use('/inviti/*', async (c, next) => {
   await next();
 });
 app.get('/inviti/lista', async (c) => {
-  const { results } = await c.env.DB.prepare('SELECT i.email, i.codice, i.ruolo, u.id IS NOT NULL iscritto FROM inviti i LEFT JOIN utenti u ON u.email=i.email WHERE i.azienda_id=? ORDER BY i.email').bind(az(c)).all();
+  const { results } = await c.env.DB.prepare('SELECT i.email, i.codice, i.ruolo, u.id IS NOT NULL iscritto, EXISTS (SELECT 1 FROM due_fattori d WHERE d.utente_id=u.id AND d.attivo=1) dueFattori FROM inviti i LEFT JOIN utenti u ON u.email=i.email WHERE i.azienda_id=? ORDER BY i.email').bind(az(c)).all();
   return c.json(results.filter((i) => !amministratore(c, i.email)));
 });
 // i responsabili li gestisce solo l'Host, dalla pagina Aziende
@@ -159,6 +241,12 @@ async function togliInvito(c, email, condizione, azienda) {
   const r = await c.env.DB.prepare(`DELETE FROM inviti WHERE ${condizione}`).bind(email, azienda).run();
   if (r.meta.changes) await c.env.DB.prepare('DELETE FROM sessioni WHERE utente_id IN (SELECT id FROM utenti WHERE email=?)').bind(email).run();
 }
+app.post('/inviti/azzera-codice', async (c) => {
+  const email = testo((await c.req.json().catch(() => ({}))).email).toLowerCase();
+  if (!(await c.env.DB.prepare(`SELECT 1 x FROM inviti WHERE ${NON_CAPI}`).bind(email, az(c)).first())) return c.json({ error: 'Persona non trovata' }, 404);
+  await azzeraCodice(c, email);
+  return c.json({ ok: true });
+});
 app.post('/inviti/elimina', async (c) => {
   const email = testo((await c.req.json().catch(() => ({}))).email).toLowerCase();
   await togliInvito(c, email, NON_CAPI, az(c));
@@ -185,7 +273,7 @@ app.use('/aziende/*', async (c, next) => {
 app.get('/aziende/lista', async (c) => {
   const [a, i] = await c.env.DB.batch([
     c.env.DB.prepare(`SELECT a.id, a.nome, a.attiva, (SELECT COUNT(*) FROM inviti i WHERE i.azienda_id=a.id) utenti, ${SPAZIO('a.id')} spazio FROM aziende a WHERE a.id<>'prima' ORDER BY a.nome COLLATE NOCASE`),
-    c.env.DB.prepare("SELECT i.azienda_id, i.email, i.codice, u.id IS NOT NULL iscritto FROM inviti i LEFT JOIN utenti u ON u.email=i.email WHERE i.ruolo='responsabile' AND i.azienda_id<>'prima' ORDER BY i.email"),
+    c.env.DB.prepare("SELECT i.azienda_id, i.email, i.codice, u.id IS NOT NULL iscritto, EXISTS (SELECT 1 FROM due_fattori d WHERE d.utente_id=u.id AND d.attivo=1) dueFattori FROM inviti i LEFT JOIN utenti u ON u.email=i.email WHERE i.ruolo='responsabile' AND i.azienda_id<>'prima' ORDER BY i.email"),
   ]);
   return c.json(a.results.map((x) => ({ ...x, responsabili: i.results.filter((r) => r.azienda_id === x.id) })));
 });
@@ -213,6 +301,12 @@ app.post('/aziende/:id/stato', async (c) => {
   await c.env.DB.prepare('UPDATE aziende SET attiva=? WHERE id=?').bind(attiva, a.id).run();
   // sospendendo, chi è dentro viene fatto uscire
   if (!attiva) await c.env.DB.prepare('DELETE FROM sessioni WHERE utente_id IN (SELECT u.id FROM utenti u JOIN inviti i ON i.email=u.email WHERE i.azienda_id=?)').bind(a.id).run();
+  return c.json({ ok: true });
+});
+app.post('/aziende/:id/responsabile/azzera-codice', async (c) => {
+  const a = await altraAzienda(c), email = testo((await c.req.json().catch(() => ({}))).email).toLowerCase();
+  if (!a || !(await c.env.DB.prepare("SELECT 1 x FROM inviti WHERE email=? AND azienda_id=? AND ruolo='responsabile'").bind(email, a.id).first())) return c.json({ error: 'Persona non trovata' }, 404);
+  await azzeraCodice(c, email);
   return c.json({ ok: true });
 });
 // eliminazione definitiva: solo da sospesa e riscrivendone il nome
