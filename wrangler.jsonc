@@ -3,6 +3,7 @@
   "main": "worker/index.js",
   "compatibility_date": "2026-12-01",
   "assets": { "directory": "./dist", "not_found_handling": "single-page-application", "run_worker_first": ["/api/*"] },
-  "r2_buckets": [{ "binding": "FILE", "bucket_name": "workless-file" }],
+  "r2_buckets": [{ "binding": "FILE", "bucket_name": "workless-file" }, { "binding": "BACKUP", "bucket_name": "workless-backup" }],
+  "triggers": { "crons": ["17 * * * *"] },
   "d1_databases": [{ "binding": "DB", "database_name": "workless-db", "database_id": "5b1f4c6c-d41a-4fe7-be9d-462453bd980c", "migrations_dir": "migrations" }]
 }

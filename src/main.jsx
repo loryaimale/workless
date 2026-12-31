@@ -511,6 +511,29 @@ function Rubrica() {
   );
 }
 
+// stato della copia di sicurezza, nel profilo dell'Host
+function Backup() {
+  const [s, setS] = useState(null);
+  const [errore, setErrore] = useState('');
+  const [attesa, setAttesa] = useState(false);
+  useEffect(() => { api('/backup/stato').then(setS).catch((x) => setErrore(x.message)); }, []);
+  const esegui = async () => {
+    setAttesa(true); setErrore('');
+    try { setS(await api('/backup/esegui', {})); } catch (x) { setErrore(x.message); }
+    setAttesa(false);
+  };
+  const quando = s?.quando && new Date(s.quando).toLocaleString('it-IT', { dateStyle: 'short', timeStyle: 'short' });
+  return (
+    <div className="card space-y-3">
+      <h3 className="font-semibold">Copia di sicurezza</h3>
+      {s && <p className="text-sm text-stone-600">{quando ? `Ultima copia: ${quando} · ${s.file ?? 0} file` : 'Nessuna copia ancora fatta.'}{s.mancanti > 0 && ` · ${s.mancanti} ancora da copiare`}</p>}
+      {s?.quando && Date.now() - s.quando > 2 * 864e5 && <p role="alert" className="text-sm text-red-700">Attenzione: la copia è ferma da più di 2 giorni.</p>}
+      {(errore || s?.errore) && <p role="alert" className="text-sm text-red-700">{errore || s.errore}</p>}
+      <button onClick={esegui} disabled={attesa} className="btn2 w-full !py-3">{attesa ? 'Copio…' : 'Fai una copia adesso'}</button>
+    </div>
+  );
+}
+
 function Cantieri({ nome, admin, host, azienda, ruolo, onExit }) {
   const [pagina, setPagina] = useState(() => ricordato('pagina', 'cantieri'));
   const [lista, setLista] = useState(null);
@@ -577,6 +600,7 @@ function Cantieri({ nome, admin, host, azienda, ruolo, onExit }) {
           <div className="max-w-md space-y-4">
             <h2 className="text-2xl font-bold">Profilo</h2>
             <div className="card space-y-4"><p>Ciao <span className="font-semibold">{nome}</span><span className="block text-sm text-stone-500">Ruolo: {RUOLI[ruolo]}</span>{azienda && <span className="block text-sm text-stone-500">Azienda: {azienda}</span>}</p><button onClick={onExit} className="btn2 w-full !py-3">Esci dall’account</button></div>
+            {host && <Backup />}
           </div>
         )}
         {pagina === 'cantieri' && (scelto ? <Dettaglio key={scelto.id} c={scelto} onBack={() => setId(null)} onChange={carica} /> : (

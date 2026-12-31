@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { bodyLimit } from 'hono/body-limit';
+import { backup, statoBackup } from './backup.js';
 import { UNITA_PREV, ALIQUOTE, leggiNumero, totali } from '../src/calcolo.js';
 
 const app = new Hono().basePath('/api');
@@ -162,6 +163,18 @@ app.post('/inviti/elimina', async (c) => {
   const email = testo((await c.req.json().catch(() => ({}))).email).toLowerCase();
   await togliInvito(c, email, NON_CAPI, az(c));
   return c.json({ ok: true });
+});
+
+// ---- copia di sicurezza: stato e avvio a mano, solo per l'Host ----
+app.use('/backup/*', async (c, next) => {
+  if (!host(c)) return c.json({ error: 'Non autorizzato' }, 403);
+  await next();
+});
+const riassunto = ({ quando, database, file, mancanti, errore }) => ({ quando, database, file, mancanti, errore });
+app.get('/backup/stato', async (c) => c.json(riassunto(await statoBackup(c.env))));
+app.post('/backup/esegui', async (c) => {
+  if (await limita(c, 'backup')) return c.json({ error: 'Troppe copie ravvicinate, riprova tra 15 minuti' }, 429);
+  return c.json(riassunto(await backup(c.env, { tutto: true })));
 });
 
 // ---- aziende: solo l'Host, che vede la gestione ma non i dati ----
@@ -326,9 +339,9 @@ async function riceviFile(c) {
   if (Number(c.req.header('Content-Length')) > 10 * MB) return troppo();
   const dati = await c.req.arrayBuffer();
   if (dati.byteLength > 10 * MB) return troppo();
-  // tetto totale sotto i 10 GB gratuiti di R2
+  // tetto totale: file e loro copia stanno insieme nei 10 GB gratuiti di R2
   const { tot } = await c.env.DB.prepare('SELECT COALESCE(SUM(dimensione),0) tot FROM (SELECT dimensione FROM allegati UNION ALL SELECT dimensione FROM clienti_file)').first();
-  if (tot + dati.byteLength > 9 * 1024 * MB) return { risposta: c.json({ error: 'Spazio di archiviazione esaurito' }, 507) };
+  if (tot + dati.byteLength > 4608 * MB) return { risposta: c.json({ error: 'Spazio di archiviazione esaurito' }, 507) };
   if (az(c) !== MIA) {
     const { usato } = await c.env.DB.prepare(`SELECT ${SPAZIO('?1')} usato`).bind(az(c)).first();
     if (usato + dati.byteLength > 1024 * MB) return { risposta: c.json({ error: 'Spazio di archiviazione dell’azienda esaurito' }, 507) };
@@ -900,4 +913,8 @@ app.post('/voci/:id/elimina', async (c) => {
 });
 
 app.onError((e, c) => { console.error(e); return c.json({ error: 'Errore del server' }, 500); });
-export default app;
+export default {
+  fetch: app.fetch,
+  // chiamata da Cloudflare ogni ora (vedi wrangler.jsonc)
+  scheduled: (evento, env, ctx) => ctx.waitUntil(backup(env)),
+};
