@@ -506,13 +506,26 @@ const puo = (c, k, autore) => !!k.proprietario || autore === c.get('utente').id;
 
 app.get('/cantieri', async (c) => {
   const { results } = await c.env.DB.prepare(`SELECT c.*, ${GESTISCE}, (SELECT nome FROM utenti WHERE id=c.utente_id) capo, COALESCE(SUM(s.importo),0) speso FROM cantieri c LEFT JOIN spese s ON s.cantiere_id=c.id WHERE ?3 IS NULL AND ${SUO} AND (?5 OR ${ACCESSO}) GROUP BY c.id ORDER BY c.nome`).bind(...parametri(c, null)).all();
-  return c.json(results.map((k) => ({ ...k, elimina: eliminabile(c) })));
+  return c.json(results.map((k) => ({ ...k, elimina: eliminabile(c), cambiaBudget: !!chi(c).controlla })));
 });
 app.post('/cantieri', async (c) => {
   const b = await c.req.json().catch(() => ({}));
   const nome = testo(b.nome, 80), budget = centesimi(b.budget);
   if (!nome || budget === null) return c.json({ error: 'Controlla nome e budget' }, 400);
   await c.env.DB.prepare('INSERT INTO cantieri (id,utente_id,nome,indirizzo,lat,lng,budget,azienda_id) VALUES (?,?,?,?,?,?,?,?)').bind(crypto.randomUUID(), c.get('utente').id, nome, testo(b.indirizzo, 200), coord(b.lat, 90), coord(b.lng, 180), budget, az(c)).run();
+  return c.json({ ok: true });
+});
+// nome e indirizzo: chi gestisce il cantiere; budget: solo responsabili e amministrazione
+app.post('/cantieri/:id/modifica', async (c) => {
+  const k = await mio(c);
+  if (!k) return c.json({ error: 'Cantiere non trovato' }, 404);
+  if (!k.proprietario) return c.json({ error: 'Non autorizzato' }, 403);
+  const b = await corpo(c);
+  const nome = testo(b.nome, 80), indirizzo = testo(b.indirizzo, 200);
+  const budget = chi(c).controlla && b.budget !== undefined ? centesimi(b.budget) : k.budget;
+  if (!nome || budget === null) return c.json({ error: 'Controlla nome e budget' }, 400);
+  // se l'indirizzo cambia, la vecchia posizione sulla mappa non vale più
+  await c.env.DB.prepare('UPDATE cantieri SET nome=?1, lat=CASE WHEN COALESCE(indirizzo,\'\')=?2 THEN lat END, lng=CASE WHEN COALESCE(indirizzo,\'\')=?2 THEN lng END, indirizzo=?2, budget=?3 WHERE id=?4').bind(nome, indirizzo, budget, k.id).run();
   return c.json({ ok: true });
 });
 app.post('/cantieri/:id/elimina', async (c) => {

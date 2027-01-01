@@ -321,6 +321,7 @@ function Dettaglio({ c, onBack, onChange }) {
   const [scheda, setScheda] = useState(() => ricordato('scheda:' + c.id, SCHEDE[0]));
   useEffect(() => ricorda('scheda:' + c.id, scheda), [c.id, scheda]);
   const [menu, setMenu] = useState(false);
+  const [modifica, setModifica] = useState(false);
   const destinazione = encodeURIComponent(c.indirizzo || (c.lat != null ? `${c.lat},${c.lng}` : ''));
   const elimina = async () => {
     setMenu(false);
@@ -344,13 +345,33 @@ function Dettaglio({ c, onBack, onChange }) {
           </div>
           {!c.creato && <p className="text-sm text-stone-500">Creato da {c.capo}</p>}
         </div>
-        {!!c.elimina && (
+        {!!(c.proprietario || c.elimina) && (
           <div className="relative">
             <button onClick={() => setMenu(!menu)} aria-label="Altre azioni" aria-expanded={menu} className="cursor-pointer rounded-xl px-3 py-1 text-2xl leading-none hover:bg-stone-200">⋯</button>
-            {menu && <div className="absolute right-0 z-20 w-48 rounded-xl border border-stone-200 bg-white p-1 shadow-lg"><button onClick={elimina} className="w-full cursor-pointer rounded-lg px-3 py-2 text-left text-red-700 hover:bg-red-50">Elimina cantiere</button></div>}
+            {menu && (
+              <div className="absolute right-0 z-20 w-48 rounded-xl border border-stone-200 bg-white p-1 shadow-lg">
+                {!!c.proprietario && <button onClick={() => { setMenu(false); setModifica(true); }} className="w-full cursor-pointer rounded-lg px-3 py-2 text-left hover:bg-amber-50">Modifica cantiere</button>}
+                {!!c.elimina && <button onClick={elimina} className="w-full cursor-pointer rounded-lg px-3 py-2 text-left text-red-700 hover:bg-red-50">Elimina cantiere</button>}
+              </div>
+            )}
           </div>
         )}
       </div>
+      {modifica && (
+        <div className="fixed inset-0 z-30 flex items-end justify-center bg-black/40 md:items-center" onClick={(e) => e.target === e.currentTarget && setModifica(false)}>
+          <div role="dialog" aria-label="Modifica cantiere" className="max-h-[85vh] w-full overflow-y-auto rounded-t-3xl bg-white p-5 md:max-w-md md:rounded-2xl">
+            <div className="mb-3 flex items-center justify-between gap-3">
+              <h3 className="font-semibold">Modifica cantiere</h3>
+              <button type="button" onClick={() => setModifica(false)} className="azione">Chiudi</button>
+            </div>
+            <Form button="Salva" onSend={async (d) => { await api(`/cantieri/${c.id}/modifica`, d); await onChange(); setModifica(false); }}>
+              <label className="block text-sm text-stone-600">Nome<input name="nome" defaultValue={c.nome} maxLength={80} required /></label>
+              <label className="block text-sm text-stone-600">Indirizzo<input name="indirizzo" defaultValue={c.indirizzo} maxLength={200} /></label>
+              {c.cambiaBudget && <label className="block text-sm text-stone-600">Budget iniziale in €<input name="budget" inputMode="decimal" defaultValue={String(c.budget / 100).replace('.', ',')} required /></label>}
+            </Form>
+          </div>
+        </div>
+      )}
       <div className="rounded-2xl bg-amber-100 p-4">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <p className="text-3xl font-bold">{euro(c.speso)} <span className="text-sm font-normal text-amber-900">su {euro(c.budget)}</span></p>
