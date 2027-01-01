@@ -5,6 +5,7 @@ const DISEGNI = {
   inviti: 'M9 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8M2 21c1-7 13-7 14 0M19 8v6M16 11h6',
   prodotti: 'M3 4h2l2.5 12h10l2.5-8H6.5M9 20h.01M17 20h.01',
   Lavori: 'M4 5h16v16H4zM4 10h16M8 3v4M16 3v4M8 14h5M11 17h5',
+  'Da fare': 'M4 6l2 2 3-3M4 13l2 2 3-3M4 20l2 2 3-3M13 6h8M13 13h8M13 20h8',
   Note: 'M5 3h10l4 4v14H5zM15 3v4h4M8 12h8M8 16h6',
   Acquisti: 'M3 4h2l2.5 12h10l2.5-8H6.5M9 20h.01M17 20h.01',
   Spese: 'M18 6.5A7 7 0 1 0 18 17.5M4 10h9M4 14h9',

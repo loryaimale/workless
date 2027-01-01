@@ -446,7 +446,7 @@ app.post('/aziende/:id/elimina', async (c) => {
   // account da togliere: chi è invitato o ha inserito qualcosa in questa azienda
   // una condizione per tabella (D1 non accetta lunghe catene di UNION)
   const autori = [['cantieri.utente_id', 'azienda_id=?1'], ['contatti.utente_id', 'azienda_id=?1'], ['clienti.autore_id', 'azienda_id=?1'], ['preventivi.autore_id', 'azienda_id=?1'],
-    ...['spese', 'note', 'allegati', 'acquisti', 'fasi'].map((t) => [`${t}.autore_id`, `cantiere_id IN ${CANTIERI}`])]
+    ...['spese', 'note', 'allegati', 'acquisti', 'fasi', 'dafare'].map((t) => [`${t}.autore_id`, `cantiere_id IN ${CANTIERI}`]), ['dafare.fatto_da', `cantiere_id IN ${CANTIERI}`]]
     .map(([x, dove]) => { const [t, col] = x.split('.'); return `OR id IN (SELECT ${col} FROM ${t} WHERE ${dove} AND ${col} IS NOT NULL)`; }).join(' ');
   const { results: persone } = await di(`SELECT id, email FROM utenti WHERE email IN (SELECT email FROM inviti WHERE azienda_id=?1) ${autori}`).all();
   const chiavi = [...file.map((f) => f.id), ...(a.logo ? [a.logo] : [])];
@@ -454,11 +454,11 @@ app.post('/aziende/:id/elimina', async (c) => {
   const ids = JSON.stringify(persone.filter((p) => !amministratore(c, p.email)).map((p) => p.id));
   const SCELTI = '(SELECT value FROM json_each(?1))';
   // chi ha ancora un invito o dei dati altrove tiene il suo account
-  const altrove = ['cantieri.utente_id', 'contatti.utente_id', 'clienti.autore_id', 'preventivi.autore_id', 'spese.autore_id', 'note.autore_id', 'allegati.autore_id', 'acquisti.autore_id', 'fasi.autore_id']
+  const altrove = ['cantieri.utente_id', 'contatti.utente_id', 'clienti.autore_id', 'preventivi.autore_id', 'spese.autore_id', 'note.autore_id', 'allegati.autore_id', 'acquisti.autore_id', 'fasi.autore_id', 'dafare.autore_id', 'dafare.fatto_da']
     .map((x) => { const [t, col] = x.split('.'); return `AND NOT EXISTS (SELECT 1 FROM ${t} WHERE ${t}.${col}=utenti.id)`; }).join(' ');
   // tutto in un colpo: o si elimina ogni cosa o niente
   await db.batch([
-    ...['allegati', 'spese', 'acquisti', 'note', 'fasi', 'membri', 'cantiere_contatti'].map((t) => di(`DELETE FROM ${t} WHERE cantiere_id IN ${CANTIERI}`)),
+    ...['allegati', 'spese', 'acquisti', 'note', 'fasi', 'dafare', 'membri', 'cantiere_contatti'].map((t) => di(`DELETE FROM ${t} WHERE cantiere_id IN ${CANTIERI}`)),
     di('DELETE FROM cantieri WHERE azienda_id=?'),
     di(`DELETE FROM clienti_file WHERE cliente_id IN ${CLIENTI}`),
     ...['clienti', 'preventivi', 'contatori', 'voci', 'prodotti', 'proposte', 'contatti', 'inviti'].map((t) => di(`DELETE FROM ${t} WHERE azienda_id=?`)),
@@ -868,6 +868,36 @@ app.post('/cantieri/:id/acquisti/:voce/elimina', async (c) => {
   const k = await mio(c);
   if (!k) return c.json({ error: 'Cantiere non trovato' }, 404);
   await c.env.DB.prepare('DELETE FROM acquisti WHERE id=?1 AND cantiere_id=?2 AND (?3 OR autore_id=?4)').bind(c.req.param('voce'), k.id, k.proprietario, c.get('utente').id).run();
+  return c.json({ ok: true });
+});
+
+// ---- cose rimaste da fare in cantiere ----
+app.get('/cantieri/:id/dafare', async (c) => {
+  const k = await mio(c);
+  if (!k) return c.json({ error: 'Cantiere non trovato' }, 404);
+  const { results } = await c.env.DB.prepare('SELECT d.id, d.testo, d.fatto, d.fatto_il, d.autore_id, u.nome autore, f.nome fatto_da FROM dafare d LEFT JOIN utenti u ON u.id=d.autore_id LEFT JOIN utenti f ON f.id=d.fatto_da WHERE d.cantiere_id=? ORDER BY d.fatto, COALESCE(-d.fatto_il, d.data)').bind(k.id).all();
+  return c.json(results.map((v) => ({ ...v, puo: puo(c, k, v.autore_id) })));
+});
+app.post('/cantieri/:id/dafare', async (c) => {
+  const k = await mio(c);
+  if (!k) return c.json({ error: 'Cantiere non trovato' }, 404);
+  const voce = testo((await corpo(c)).testo, 200);
+  if (!voce) return c.json({ error: 'Scrivi cosa rimane da fare' }, 400);
+  await c.env.DB.prepare('INSERT INTO dafare (id,cantiere_id,testo,data,autore_id) VALUES (?,?,?,?,?)').bind(crypto.randomUUID(), k.id, voce, Date.now(), c.get('utente').id).run();
+  return c.json({ ok: true });
+});
+// la spunta può metterla (e toglierla) chiunque lavori al cantiere
+app.post('/cantieri/:id/dafare/:voce/fatto', async (c) => {
+  const k = await mio(c);
+  if (!k) return c.json({ error: 'Cantiere non trovato' }, 404);
+  const fatto = (await corpo(c)).fatto === true;
+  await c.env.DB.prepare('UPDATE dafare SET fatto=?1, fatto_da=?2, fatto_il=?3 WHERE id=?4 AND cantiere_id=?5 AND fatto<>?1').bind(fatto ? 1 : 0, fatto ? c.get('utente').id : null, fatto ? Date.now() : null, c.req.param('voce'), k.id).run();
+  return c.json({ ok: true });
+});
+app.post('/cantieri/:id/dafare/:voce/elimina', async (c) => {
+  const k = await mio(c);
+  if (!k) return c.json({ error: 'Cantiere non trovato' }, 404);
+  await c.env.DB.prepare('DELETE FROM dafare WHERE id=?1 AND cantiere_id=?2 AND (?3 OR autore_id=?4)').bind(c.req.param('voce'), k.id, k.proprietario, c.get('utente').id).run();
   return c.json({ ok: true });
 });
 

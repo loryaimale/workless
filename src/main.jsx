@@ -5,6 +5,7 @@ import { useAggiorna, occupato, ricorda, ricordato } from './aggiorna.js';
 import { leggiVcard, numero } from './vcard.js';
 import Crono from './crono.jsx';
 import Acquisti, { Prodotti } from './acquisti.jsx';
+import DaFare from './dafare.jsx';
 import Aiuto from './aiuto.jsx';
 import Clienti from './clienti.jsx';
 import Preventivi from './preventivi.jsx';
@@ -313,9 +314,9 @@ function Spese({ c, onChange }) {
   );
 }
 
-const SCHEDE = ['Lavori', 'Note', 'Acquisti', 'Spese', 'File', 'Persone'];
+const SCHEDE = ['Lavori', 'Da fare', 'Note', 'Acquisti', 'Spese', 'File', 'Persone'];
 
-const COLORE = { Lavori: 'text-emerald-700', Note: 'text-teal-700', Acquisti: 'text-orange-700', Spese: 'text-amber-700', File: 'text-sky-700', Persone: 'text-violet-700' };
+const COLORE = { Lavori: 'text-emerald-700', 'Da fare': 'text-rose-700', Note: 'text-teal-700', Acquisti: 'text-orange-700', Spese: 'text-amber-700', File: 'text-sky-700', Persone: 'text-violet-700' };
 
 function Dettaglio({ c, onBack, onChange }) {
   const [scheda, setScheda] = useState(() => ricordato('scheda:' + c.id, SCHEDE[0]));
@@ -379,7 +380,7 @@ function Dettaglio({ c, onBack, onChange }) {
         <Barra {...c} />
         {c.indirizzo && <p className="mt-2 text-sm text-amber-900">{c.indirizzo}</p>}
       </div>
-      <div role="tablist" aria-label="Sezioni del cantiere" className="grid grid-cols-3 gap-2 md:grid-cols-6">
+      <div role="tablist" aria-label="Sezioni del cantiere" className="grid grid-cols-4 gap-2 md:grid-cols-7">
         {SCHEDE.map((x) => (
           <button key={x} role="tab" aria-selected={scheda === x} onClick={() => setScheda(x)} className={`flex cursor-pointer flex-col items-center gap-1 rounded-2xl border py-3 text-sm font-semibold shadow-sm ${scheda === x ? 'border-amber-500 bg-amber-500 text-amber-950' : 'border-stone-300 bg-white text-stone-700 hover:border-amber-400'}`}>
             <span className={scheda === x ? '' : COLORE[x]}><Icona nome={x} /></span>{x}
@@ -387,6 +388,7 @@ function Dettaglio({ c, onBack, onChange }) {
         ))}
       </div>
       {scheda === 'Lavori' && <Crono cantiere={c.id} api={api} />}
+      {scheda === 'Da fare' && <DaFare cantiere={c.id} api={api} Form={Form} />}
       {scheda === 'Note' && <Note cantiere={c.id} />}
       {scheda === 'Acquisti' && <Acquisti cantiere={c.id} api={api} Form={Form} />}
       {scheda === 'Spese' && <Spese c={c} onChange={onChange} />}
