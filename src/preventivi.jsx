@@ -233,7 +233,7 @@ function Scheda({ p, api, azienda, apri, ricarica, onBack, onModifica, apriCanti
           <button disabled={attesa} onClick={() => fai(async () => { const r = await api(`/preventivi/${p.id}/duplica`, {}); await ricarica(); apri(r.id); })} className="btn2 !py-3">Duplica</button>
           {p.cantiere_id
             ? <button onClick={() => apriCantiere(p.cantiere_id)} className="btn2 !py-3">Apri il cantiere</button>
-            : <button disabled={attesa} onClick={async () => (await conferma(`Creare un cantiere da questo preventivo, con budget ${euro(p.totale)}?`, 'Crea')) && fai(async () => { await api(`/preventivi/${p.id}/cantiere`, {}); await ricarica(); })} className="btn2 !py-3">Trasforma in cantiere</button>}
+            : <button disabled={attesa} onClick={async () => (await conferma('Creare un cantiere da questo preventivo? Il budget di spesa si inserisce poi nel cantiere.', 'Crea')) && fai(async () => { await api(`/preventivi/${p.id}/cantiere`, {}); await ricarica(); })} className="btn2 !py-3">Trasforma in cantiere</button>}
         </div>
         {errore && <p role="alert" className="text-sm text-red-700">{errore}</p>}
         {!azienda.nome && <p className="rounded-xl bg-amber-100 p-3 text-sm">Mancano i dati aziendali: inseriscili da «Dati azienda» nell’elenco dei preventivi.</p>}

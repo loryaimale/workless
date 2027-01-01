@@ -16,7 +16,8 @@ async function hashPassword(password, sale) {
   return hex(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: enc.encode(sale), iterations: 100000 }, key, 256));
 }
 const testo = (v, max = 120) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
-const centesimi = (v) => { const n = Math.round(Number(String(v ?? '').replace(',', '.')) * 100); return Number.isFinite(n) && n >= 0 && n <= 1e11 ? n : null; };
+// importi scritti all'italiana: "48.000" vuol dire quarantottomila
+const centesimi = (v) => { const t = String(v ?? '').trim(); const n = Math.round((t ? leggiNumero(t) : 0) * 100); return Number.isFinite(n) && n >= 0 && n <= 1e11 ? n : null; };
 const coord = (v, max) => (typeof v === 'number' && Math.abs(v) <= max ? v : null);
 
 const MB = 1024 * 1024;
@@ -446,7 +447,7 @@ app.post('/aziende/:id/elimina', async (c) => {
   // account da togliere: chi è invitato o ha inserito qualcosa in questa azienda
   // una condizione per tabella (D1 non accetta lunghe catene di UNION)
   const autori = [['cantieri.utente_id', 'azienda_id=?1'], ['contatti.utente_id', 'azienda_id=?1'], ['clienti.autore_id', 'azienda_id=?1'], ['preventivi.autore_id', 'azienda_id=?1'],
-    ...['spese', 'note', 'allegati', 'acquisti', 'fasi', 'dafare'].map((t) => [`${t}.autore_id`, `cantiere_id IN ${CANTIERI}`]), ['dafare.fatto_da', `cantiere_id IN ${CANTIERI}`]]
+    ...['spese', 'note', 'allegati', 'acquisti', 'fasi', 'dafare', 'lavori_extra'].map((t) => [`${t}.autore_id`, `cantiere_id IN ${CANTIERI}`]), ['dafare.fatto_da', `cantiere_id IN ${CANTIERI}`]]
     .map(([x, dove]) => { const [t, col] = x.split('.'); return `OR id IN (SELECT ${col} FROM ${t} WHERE ${dove} AND ${col} IS NOT NULL)`; }).join(' ');
   const { results: persone } = await di(`SELECT id, email FROM utenti WHERE email IN (SELECT email FROM inviti WHERE azienda_id=?1) ${autori}`).all();
   const chiavi = [...file.map((f) => f.id), ...(a.logo ? [a.logo] : [])];
@@ -454,11 +455,11 @@ app.post('/aziende/:id/elimina', async (c) => {
   const ids = JSON.stringify(persone.filter((p) => !amministratore(c, p.email)).map((p) => p.id));
   const SCELTI = '(SELECT value FROM json_each(?1))';
   // chi ha ancora un invito o dei dati altrove tiene il suo account
-  const altrove = ['cantieri.utente_id', 'contatti.utente_id', 'clienti.autore_id', 'preventivi.autore_id', 'spese.autore_id', 'note.autore_id', 'allegati.autore_id', 'acquisti.autore_id', 'fasi.autore_id', 'dafare.autore_id', 'dafare.fatto_da']
+  const altrove = ['cantieri.utente_id', 'contatti.utente_id', 'clienti.autore_id', 'preventivi.autore_id', 'spese.autore_id', 'note.autore_id', 'allegati.autore_id', 'acquisti.autore_id', 'fasi.autore_id', 'dafare.autore_id', 'dafare.fatto_da', 'lavori_extra.autore_id']
     .map((x) => { const [t, col] = x.split('.'); return `AND NOT EXISTS (SELECT 1 FROM ${t} WHERE ${t}.${col}=utenti.id)`; }).join(' ');
   // tutto in un colpo: o si elimina ogni cosa o niente
   await db.batch([
-    ...['allegati', 'spese', 'acquisti', 'note', 'fasi', 'dafare', 'membri', 'cantiere_contatti'].map((t) => di(`DELETE FROM ${t} WHERE cantiere_id IN ${CANTIERI}`)),
+    ...['allegati', 'spese', 'acquisti', 'note', 'fasi', 'dafare', 'lavori_extra', 'conti', 'membri', 'cantiere_contatti'].map((t) => di(`DELETE FROM ${t} WHERE cantiere_id IN ${CANTIERI}`)),
     di('DELETE FROM cantieri WHERE azienda_id=?'),
     di(`DELETE FROM clienti_file WHERE cliente_id IN ${CLIENTI}`),
     ...['clienti', 'preventivi', 'contatori', 'voci', 'prodotti', 'proposte', 'contatti', 'inviti'].map((t) => di(`DELETE FROM ${t} WHERE azienda_id=?`)),
@@ -506,7 +507,7 @@ const puo = (c, k, autore) => !!k.proprietario || autore === c.get('utente').id;
 
 app.get('/cantieri', async (c) => {
   const { results } = await c.env.DB.prepare(`SELECT c.*, ${GESTISCE}, (SELECT nome FROM utenti WHERE id=c.utente_id) capo, COALESCE(SUM(s.importo),0) speso FROM cantieri c LEFT JOIN spese s ON s.cantiere_id=c.id WHERE ?3 IS NULL AND ${SUO} AND (?5 OR ${ACCESSO}) GROUP BY c.id ORDER BY c.nome`).bind(...parametri(c, null)).all();
-  return c.json(results.map((k) => ({ ...k, elimina: eliminabile(c), cambiaBudget: !!chi(c).controlla })));
+  return c.json(results.map((k) => ({ ...k, elimina: eliminabile(c), cambiaBudget: !!chi(c).controlla, utile: capo(c) })));
 });
 app.post('/cantieri', async (c) => {
   const b = await c.req.json().catch(() => ({}));
@@ -871,6 +872,53 @@ app.post('/cantieri/:id/acquisti/:voce/elimina', async (c) => {
   return c.json({ ok: true });
 });
 
+// ---- utile e lavori aggiuntivi: solo Host e responsabili ----
+const STATI_EXTRA = ['Da approvare', 'Accettato', 'Rifiutato'];
+const deiConti = async (c) => (capo(c) ? mio(c) : null);
+const vietato = (c) => c.json({ error: 'Cantiere non trovato' }, 404);
+app.get('/cantieri/:id/utile', async (c) => {
+  const k = await deiConti(c);
+  if (!k) return vietato(c);
+  const conto = await c.env.DB.prepare('SELECT prezzo FROM conti WHERE cantiere_id=?').bind(k.id).first();
+  const { n } = await c.env.DB.prepare('SELECT COALESCE(SUM(importo),0) n FROM spese WHERE cantiere_id=?').bind(k.id).first();
+  const { results } = await c.env.DB.prepare('SELECT id, descrizione, costo, ricarico, prezzo, stato FROM lavori_extra WHERE cantiere_id=? ORDER BY data DESC').bind(k.id).all();
+  return c.json({ prezzo: conto?.prezzo ?? null, budget: k.budget, speso: n, extra: results });
+});
+app.post('/cantieri/:id/utile/prezzo', async (c) => {
+  const k = await deiConti(c);
+  if (!k) return vietato(c);
+  const prezzo = centesimi((await corpo(c)).prezzo);
+  if (prezzo === null) return c.json({ error: 'Controlla il prezzo' }, 400);
+  await c.env.DB.prepare('INSERT INTO conti (cantiere_id,prezzo) VALUES (?1,?2) ON CONFLICT(cantiere_id) DO UPDATE SET prezzo=?2').bind(k.id, prezzo).run();
+  return c.json({ ok: true });
+});
+app.post('/cantieri/:id/utile/extra', async (c) => {
+  const k = await deiConti(c);
+  if (!k) return vietato(c);
+  const b = await corpo(c);
+  const descrizione = testo(b.descrizione, 300), costo = centesimi(b.costo);
+  const ricarico = testo(String(b.ricarico ?? '')) ? leggiNumero(String(b.ricarico).replace('%', '')) : 0;
+  if (!descrizione || !costo || !(ricarico >= 0 && ricarico <= 1000)) return c.json({ error: 'Controlla descrizione, costo e ricarico' }, 400);
+  const prezzo = testo(String(b.prezzo ?? '')) ? centesimi(b.prezzo) : Math.round(costo * (1 + ricarico / 100));
+  if (prezzo === null) return c.json({ error: 'Controlla il prezzo' }, 400);
+  await c.env.DB.prepare('INSERT INTO lavori_extra (id,cantiere_id,descrizione,costo,ricarico,prezzo,data,autore_id) VALUES (?,?,?,?,?,?,?,?)').bind(crypto.randomUUID(), k.id, descrizione, costo, ricarico, prezzo, Date.now(), c.get('utente').id).run();
+  return c.json({ ok: true });
+});
+app.post('/cantieri/:id/utile/extra/:voce/stato', async (c) => {
+  const k = await deiConti(c);
+  if (!k) return vietato(c);
+  const { stato } = await corpo(c);
+  if (!STATI_EXTRA.includes(stato)) return c.json({ error: 'Stato non valido' }, 400);
+  await c.env.DB.prepare('UPDATE lavori_extra SET stato=? WHERE id=? AND cantiere_id=?').bind(stato, c.req.param('voce'), k.id).run();
+  return c.json({ ok: true });
+});
+app.post('/cantieri/:id/utile/extra/:voce/elimina', async (c) => {
+  const k = await deiConti(c);
+  if (!k) return vietato(c);
+  await c.env.DB.prepare('DELETE FROM lavori_extra WHERE id=? AND cantiere_id=?').bind(c.req.param('voce'), k.id).run();
+  return c.json({ ok: true });
+});
+
 // ---- cose rimaste da fare in cantiere ----
 app.get('/cantieri/:id/dafare', async (c) => {
   const k = await mio(c);
@@ -1145,7 +1193,8 @@ app.post('/preventivi/:id/cantiere', async (c) => {
   if (!p) return c.json({ error: 'Preventivo non trovato' }, 404);
   const id = crypto.randomUUID(), nome = testo([p.cliente_nome, p.oggetto].filter(Boolean).join(' · '), 80);
   const [r] = await c.env.DB.batch([
-    c.env.DB.prepare('INSERT INTO cantieri (id,utente_id,nome,indirizzo,lat,lng,budget,azienda_id) SELECT ?1,?2,?3,cliente_indirizzo,NULL,NULL,totale,azienda_id FROM preventivi WHERE id=?4 AND NOT EXISTS (SELECT 1 FROM cantieri q WHERE q.id=preventivi.cantiere_id)').bind(id, c.get('utente').id, nome, p.id),
+    c.env.DB.prepare('INSERT INTO cantieri (id,utente_id,nome,indirizzo,lat,lng,budget,azienda_id) SELECT ?1,?2,?3,cliente_indirizzo,NULL,NULL,0,azienda_id FROM preventivi WHERE id=?4 AND NOT EXISTS (SELECT 1 FROM cantieri q WHERE q.id=preventivi.cantiere_id)').bind(id, c.get('utente').id, nome, p.id),
+    c.env.DB.prepare('INSERT INTO conti (cantiere_id,prezzo) SELECT ?1,imponibile FROM preventivi WHERE id=?2 AND EXISTS (SELECT 1 FROM cantieri WHERE id=?1)').bind(id, p.id),
     c.env.DB.prepare("UPDATE preventivi SET cantiere_id=?1, stato='Accettato' WHERE id=?2 AND EXISTS (SELECT 1 FROM cantieri WHERE id=?1)").bind(id, p.id),
     c.env.DB.prepare("UPDATE clienti SET stato='Accettato', richiamare='', cantiere_id=CASE WHEN EXISTS (SELECT 1 FROM cantieri q WHERE q.id=clienti.cantiere_id) THEN cantiere_id ELSE ?1 END WHERE id=?2 AND EXISTS (SELECT 1 FROM cantieri WHERE id=?1)").bind(id, p.cliente_id),
   ]);
